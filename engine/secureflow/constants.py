@@ -96,3 +96,9 @@ LOGIN_STATE_ATTRIBUTES = {"is_authenticated", "is_active", "is_anonymous"}
 # A decorator below the route decorator whose name contains one of these
 # (lower case) is taken as an ownership check, e.g. @owner_required.
 OWNER_DECORATOR_WORDS = ["owner"]
+
+# Scan history (secureflow/history.py). When a project has more stored scans
+# than this, the extension offers to delete the oldest ones. Nothing is ever
+# deleted without the developer saying yes. (SRS 4.12 left the number open;
+# the team chose 50.)
+OLD_SCANS_LIMIT = 50

@@ -118,14 +118,17 @@ function findEngine(context: vscode.ExtensionContext): string {
 	return path.join(context.extensionPath, 'engine', 'main.py');
 }
 
-// Runs `python engine/main.py <folder>` and returns what it printed.
+// Runs `python engine/main.py --save-history <folder>` and returns what it printed.
+// --save-history also stores the scan in <folder>/.secureflow/secureflow.db
+// (scan history, SRS 4.12). If it cannot be saved, the engine says why on
+// stderr (shown in the output log) and the scan still works.
 // If `python` is not installed (common on macOS and Linux), tries `python3`.
 async function runEngine(engineMain: string, projectPath: string): Promise<string> {
 	try {
-		return await runCommand('python', [engineMain, projectPath]);
+		return await runCommand('python', [engineMain, '--save-history', projectPath]);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-			return await runCommand('python3', [engineMain, projectPath]);
+			return await runCommand('python3', [engineMain, '--save-history', projectPath]);
 		}
 		throw error;
 	}

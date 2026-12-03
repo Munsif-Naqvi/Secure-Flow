@@ -1,10 +1,15 @@
 """SecureFlow engine: command-line entry point.
 
 Usage:
-    python engine/main.py <project_folder>
+    python engine/main.py [--save-history] <project_folder>
 
 Prints the scan result as JSON on standard output, in the format of
 docs/04-findings.schema.json.
+
+With --save-history the scan is also stored in the project's scan history
+database, <project_folder>/.secureflow/secureflow.db (secureflow/history.py,
+SRS 4.12). The VS Code extension always passes it. Without it the engine
+writes nothing, so tests and the scorer leave the corpus folders untouched.
 
 Midterm step 4: the engine finds the Flask routes (secureflow/routes.py),
 detects each route's login protections (secureflow/protections.py) and lists
@@ -19,9 +24,11 @@ flags logged-in routes that open another user's record by a visitor-chosen value
 
 import json
 import os
+import sqlite3
 import sys
 from datetime import datetime, timezone
 
+from secureflow import history
 from secureflow.developer_marks import add_developer_marks
 from secureflow.ownership_check import missing_ownership_findings
 from secureflow.protections import add_protections
@@ -98,18 +105,74 @@ def scan(project_path):
 
 
 def main(argv):
-    if len(argv) != 2:
-        print("Usage: python engine/main.py <project_folder>", file=sys.stderr)
+    arguments = argv[1:]
+    save = "--save-history" in arguments
+    if save:
+        arguments.remove("--save-history")
+    if len(arguments) != 1:
+        print("Usage: python engine/main.py [--save-history] <project_folder>", file=sys.stderr)
         return 2
 
-    project_path = os.path.abspath(argv[1])
+    project_path = os.path.abspath(arguments[0])
     if not os.path.isdir(project_path):
         print("Not a folder: " + project_path, file=sys.stderr)
         return 2
 
-    result = scan(project_path)
+    started_at = now_iso()
+    try:
+        result = scan(project_path)
+    except Exception as error:
+        # HIST-2: failed scans are stored too. Then fail as before.
+        if save:
+            save_to_history(failed_result(project_path, started_at, error))
+        raise
+
+    if save:
+        save_to_history(result)
     print(json.dumps(result, indent=2))
     return 0
+
+
+def failed_result(project_path, started_at, error):
+    """A result for a scan that stopped with an error, only for the history."""
+    return {
+        "schema_version": "1.0",
+        "scan": {
+            "project_path": project_path,
+            "scan_mode": "code_only",
+            "scan_status": "failed",
+            "started_at": started_at,
+            "finished_at": now_iso(),
+            "files_scanned": 0,
+            "files_skipped": [],
+            "error_message": type(error).__name__ + ": " + str(error),
+        },
+        "routes": [],
+        "findings": [],
+        "summary": {"suspects_found": 0, "problems_confirmed": 0},
+    }
+
+
+def save_to_history(result):
+    """Store the scan in the project's history database.
+
+    The history must never break a scan: if it cannot be saved, the reason
+    goes to standard error (the extension writes it to its output log) and
+    the JSON result is printed as usual.
+    """
+    try:
+        connection, notes = history.open_history(result["scan"]["project_path"])
+    except (history.HistoryUnavailable, OSError, sqlite3.Error) as error:
+        print("SecureFlow: scan not saved to history. " + str(error), file=sys.stderr)
+        return
+    try:
+        history.save_scan(connection, result, notes)
+        for note in notes:
+            print("SecureFlow: " + note, file=sys.stderr)
+    except (sqlite3.Error, KeyError) as error:
+        print("SecureFlow: scan not saved to history. " + str(error), file=sys.stderr)
+    finally:
+        connection.close()
 
 
 if __name__ == "__main__":
