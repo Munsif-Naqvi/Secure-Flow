@@ -6,3 +6,6 @@ node_modules
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# SecureFlow's own scan history, made when the extension scans a folder
+.secureflow/secureflow.db*
