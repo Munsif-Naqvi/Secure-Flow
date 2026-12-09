@@ -2,36 +2,6 @@
 
 Usage:
     python engine/score.py <corpus_folder>
-
-<corpus_folder> holds one sub-folder per test app (corpus/app_01_notes/, ...).
-Each app has a ground_truth.json that lists the routes that should be flagged
-and the routes that are public by design (format: docs/07-test-corpus.md).
-
-The scorer scans every app with the engine and prints a Markdown results table,
-ready to paste into docs/results-midterm.md.
-
-How a finding is matched to a ground truth entry:
-    The url_path must be equal, and so must the problem type (an entry
-    without one means missing_login). If the entry also lists http_methods,
-    the finding's route must share at least one of them. This keeps PUT and DELETE
-    on the same path apart when the ground truth lists them separately.
-
-Counting (per app):
-    found        should_flag entries that at least one finding matches
-    missed       should_flag entries that no finding matches
-    false alarm  findings that match no should_flag entry
-    not checked  should_flag entries of a problem type the engine does not
-                 look for yet (for example missing_ownership_check). They are
-                 listed on their own, not counted as missed.
-    known limitation
-                 findings that match a known_limitations entry: routes that
-                 are not real problems but that the code-only scan is expected
-                 to flag (for example a public page that reads the database).
-                 They are listed on their own, not counted as false alarms.
-
-Below the table the scorer prints precision and recall for the whole corpus:
-    precision = found / (found + false alarms)   how many flags were right
-    recall    = found / (found + missed)         how many real problems were flagged
 """
 
 import json
