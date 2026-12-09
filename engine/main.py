@@ -40,6 +40,8 @@ from secureflow.public_content import add_public_content
 from secureflow.routes import collect_files, find_routes, parse_files
 from secureflow.role_check import missing_role_findings
 from secureflow.rules import missing_login_findings
+from secureflow.sql_injection import sql_injection_findings
+from secureflow.command_injection import command_injection_findings
 
 # Folders that never contain the developer's own app code.
 SKIPPED_FOLDERS = {".git", ".venv", "venv", "env", "__pycache__", "node_modules", ".secureflow"}
@@ -85,7 +87,10 @@ def scan(project_path):
     # Logged-in routes that open a user's record by a visitor-chosen value,
     # with no check that the record belongs to the visitor (rules part 10).
     findings += missing_ownership_findings(routes, files, project_path)
+        # Visitor values joined into SQL text (unsafe input, rules part 5).
+    findings += sql_injection_findings(routes)
     # Keep the list in code order (file, then line), whatever rule found each one.
+    findings += command_injection_findings(routes)
     findings.sort(key=lambda finding: (finding["file_path"], finding["line_number"]))
 
     return {
