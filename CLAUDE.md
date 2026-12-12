@@ -8,7 +8,11 @@ The long-term idea: the engine reads the code (static analysis), then a Docker s
 ## Where we are now: FYP-1 final (after the midterm evaluation)
 The midterm slice below is done and evaluated. For the FYP-1 final the work is split:
 - **Maheen** builds the unsafe input rules with taint tracking (`sql_injection`, `command_injection`, `path_traversal`, `template_injection`; SRS CODE-6) and the agreed new exposed secrets rules (`hardcoded_secret`, `env_file_not_ignored`, a new `exposed_secret` problem class). Design, lessons and checklist: `docs/12-handover-fyp1-final.md`. Step-by-step prompts: `docs/13-claude-code-prompts.md`.
-- **Munsif** builds the database side (scope to be agreed; `docs/05-database.sql`, SRS 4.12). SQLite storage and scan history are therefore allowed for that work only.
+- **Munsif** builds everything else in FYP-1, including anything new found along the way:
+  - scan history: the "SecureFlow: Show Scan History" command and panel, opening a stored scan, and comparing two scans as new / still there / gone (SRS 4.12; the storage in `engine/secureflow/history.py` is done);
+  - fix suggestions: a rule-based suggestion, a preview and apply (SRS 4.9, FYP-1 part only; re-testing after a fix is FYP-2);
+  - report export: HTML and JSON report of the suspects (SRS 4.10, FYP-1 part only);
+  - the smaller FYP-1 items: cancelling a scan (4.1), the "No Flask app found" screen (4.11) and the Bandit comparison (benchmark).
 - The exposed secrets rules are not in SRS 1.0; they were agreed by the team and need an SRS change log line. The schema change they need (`docs/04-findings.schema.json`) must be agreed by both students before merging.
 - Everything in the "Do not build yet" list below that is not named here still needs asking first.
 
@@ -19,7 +23,7 @@ The midterm slice below is done and evaluated. For the FYP-1 final the work is s
 3. The VS Code extension runs the engine on the open folder and shows the flagged routes (underlines, results list, status bar).
 4. Every result is labelled **Unconfirmed**. There is no Docker in this phase.
 
-**Do not build yet** unless the user says the phase has changed: Docker or any sandbox, live tests, fix suggestions, report export, scan history UI, SQLite storage, first-run setup, test setup screen, AI features, other frameworks, other databases. If a request needs one of these, say so and ask first.
+**Do not build yet** unless the user says the phase has changed: Docker or any sandbox, live tests, first-run setup, test setup screen, AI features, other frameworks, other databases. If a request needs one of these, say so and ask first. (Fix suggestions, report export, scan history UI and SQLite storage moved into the FYP-1 final work above.)
 
 ## Repository layout
 ```
