@@ -31,6 +31,13 @@
         "title": "SecureFlow: Show Scan History"
       }
     ],
+    "keybindings": [
+      {
+        "command": "secureflow.showHistory",
+        "key": "ctrl+alt+h",
+        "mac": "cmd+alt+h"
+      }
+    ],
     "viewsContainers": {
       "activitybar": [
         {
