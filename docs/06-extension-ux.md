@@ -5,6 +5,7 @@ Source of truth for layout: the Figma screens (export Main, 02-Scanning, 03-Resu
 ## Commands (in `package.json`, `contributes.commands`)
 - `SecureFlow: Scan Project`: runs a scan on the first workspace folder.
 - `SecureFlow: Show Results`: reopens the last results.
+- `SecureFlow: Show Scan History` (Ctrl+Alt+H, Cmd+Alt+H on Mac): opens the History view for the open folder.
 
 ## Scan flow
 1. If no folder is open: show "Open a Flask project folder first."
@@ -38,5 +39,13 @@ Findings are grouped by `problem_type` in the results view: "Missing login check
 ## Status bar
 `SecureFlow: <N> unprotected routes` (or `SecureFlow: no problems found`). Clicking it opens the results.
 
+## Scan history (FYP-1 final, SRS 4.12)
+The extension reads the history through the engine (`main.py --history list|show|compare|delete|new <folder>`, JSON on standard output); it never opens the database itself.
+- A "History" view under Results lists the open folder's stored scans newest first: date (local time), status, mode, suspect and confirmed counts, and a "Latest" tag. It refreshes after every scan, failed ones too.
+- Clicking a row opens that scan in Results with a "Stored scan from <date>" banner and "Back to latest". Underlines, status bar and "Mark as public" stay on the latest scan.
+- Tick two completed scans and click "Compare selected", or click "Latest vs previous". The comparison opens in an editor tab with New, Still there and Gone, and warns when the scans used different modes. With fewer than two completed scans Compare is disabled: "Run another scan to compare results."
+- Each row has "Delete", which asks first. When the history opens with more than 50 scans, a notice offers to delete the oldest ones; "Keep" is remembered until VS Code restarts.
+- If the file cannot be read: "Scan history could not be opened." with "Try again", and "Start a new history" when it is damaged (the old file is renamed, never deleted).
+
 ## Out of scope for the midterm
-Cancel button, Docker messages, test setup screen, fix preview, report export, history, hover card. (The "Mark as public" action above is the only place the extension writes to the developer's files, and only when clicked.)
+Cancel button, Docker messages, test setup screen, fix preview, report export, hover card. (The "Mark as public" action above is the only place the extension writes to the developer's files, and only when clicked.)
