@@ -57,3 +57,13 @@ export interface HistoryList {
 export interface HistoryError {
 	error: { kind: string; message: string };
 }
+
+// What `main.py --history compare <folder> <a> <b>` prints (HIST-6, HIST-8).
+export interface CompareResult {
+	earlier: StoredScan;
+	later: StoredScan;
+	modes_differ: boolean;
+	new: Finding[]; // only in the later scan
+	still_there: Finding[]; // in both (shown with the later scan's place)
+	gone: Finding[]; // only in the earlier scan
+}
