@@ -26,7 +26,8 @@ export function activate(context: vscode.ExtensionContext) {
 	const compareView = new CompareView();
 	historyView = new HistoryView(findEngine(context), log,
 		(projectPath, scanId, result) => resultsView.showStoredScan(projectPath, scanId, result),
-		(projectPath, comparison) => compareView.show(projectPath, comparison));
+		(projectPath, comparison) => compareView.show(projectPath, comparison),
+		(scanIds) => resultsView.leaveDeletedScans(scanIds));
 
 	context.subscriptions.push(
 		diagnostics,

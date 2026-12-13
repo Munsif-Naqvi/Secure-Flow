@@ -58,6 +58,14 @@ export class ResultsView implements vscode.WebviewViewProvider {
 		this.render();
 	}
 
+	// If the stored scan on screen was just deleted from the history, go back to the latest.
+	public leaveDeletedScans(scanIds: number[]) {
+		if (this.state.kind === 'results' && this.state.storedScanId !== undefined
+			&& scanIds.includes(this.state.storedScanId)) {
+			this.showLatest();
+		}
+	}
+
 	public showLatest() {
 		this.state = this.latest;
 		this.onStoredScanShown(undefined);

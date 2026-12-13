@@ -29,6 +29,9 @@ export class HistoryView implements vscode.WebviewViewProvider {
 	private openScanId: number | undefined;
 	// The scans ticked for "Compare selected", at most two, in the order ticked.
 	private picked: number[] = [];
+	// Projects where the developer said "Keep" to the 50-scan notice; not asked
+	// again for them until VS Code restarts.
+	private keptOldScans = new Set<string>();
 
 	constructor(
 		private readonly engineMain: string,
@@ -37,6 +40,8 @@ export class HistoryView implements vscode.WebviewViewProvider {
 		private readonly showInResults: (projectPath: string, scanId: number, result: ScanResult) => void,
 		// Shows the comparison of two scans in its editor tab (HIST-6).
 		private readonly showComparison: (projectPath: string, comparison: CompareResult) => void,
+		// Told which scans were deleted, so Results can leave a deleted scan.
+		private readonly onScansDeleted: (scanIds: number[]) => void,
 	) {}
 
 	// Called by the Results view: which stored scan it shows (undefined = the latest).
@@ -52,18 +57,20 @@ export class HistoryView implements vscode.WebviewViewProvider {
 		webviewView.webview.options = { enableScripts: true };
 		webviewView.webview.onDidReceiveMessage((message) => this.onMessage(message));
 		// The list is read when the view is first opened, not when VS Code starts.
-		this.refresh();
+		this.refresh(true);
 	}
 
 	// "SecureFlow: Show Scan History": bring the list into view and read it again.
 	public async show() {
 		await vscode.commands.executeCommand(`${HistoryView.viewId}.focus`);
-		await this.refresh();
+		await this.refresh(true);
 	}
 
 	// Reads the list again. Called after every scan. Does nothing until the
 	// view has been opened once (resolveWebviewView then reads it).
-	public async refresh() {
+	// `historyOpened` is true when the developer opens the history: only then
+	// is the notice about scans past the 50-scan limit shown.
+	public async refresh(historyOpened = false) {
 		if (!this.view) {
 			return;
 		}
@@ -82,6 +89,10 @@ export class HistoryView implements vscode.WebviewViewProvider {
 				this.picked = this.picked.filter((id) => ids.includes(id));
 			}
 			this.setState(next);
+			if (historyOpened && next.kind === 'list') {
+				// Not awaited: the list stays usable while the notice is open.
+				void this.offerToDeleteOldScans(folder.uri.fsPath, next.list);
+			}
 		}
 	}
 
@@ -118,6 +129,8 @@ export class HistoryView implements vscode.WebviewViewProvider {
 			if (later && earlier) {
 				await this.compare(earlier.scan_id, later.scan_id);
 			}
+		} else if (message.type === 'delete' && message.scanId !== undefined) {
+			await this.deleteOneScan(message.scanId);
 		} else if (message.type === 'refresh') {
 			await this.refresh();
 		} else if (message.type === 'scan') {
@@ -181,6 +194,65 @@ export class HistoryView implements vscode.WebviewViewProvider {
 			this.log.appendLine(`Scans ${firstId} and ${secondId} could not be compared: ${error}`);
 			vscode.window.showErrorMessage('SecureFlow could not compare those scans. See the SecureFlow output log.');
 		}
+	}
+
+	// HIST-9: the Delete button on a row. Asks first; then the engine deletes
+	// the scan and everything stored under it.
+	private async deleteOneScan(scanId: number) {
+		const scan = this.state.kind === 'list' ? this.state.list.scans.find((s) => s.scan_id === scanId) : undefined;
+		if (!scan) {
+			return;
+		}
+		const choice = await vscode.window.showWarningMessage(
+			`Delete the scan from ${formatDate(scan.started_at)}?`,
+			{ modal: true, detail: 'This removes the scan and everything stored under it (routes, findings and log lines). It cannot be undone.' },
+			'Delete scan'
+		);
+		if (choice === 'Delete scan') {
+			await this.deleteScans([scanId]);
+		}
+	}
+
+	// The 50-scan notice (constants.OLD_SCANS_LIMIT in the engine). Shown when
+	// the history opens and the project has more stored scans than the limit.
+	// Nothing is deleted unless the developer clicks the delete button.
+	private async offerToDeleteOldScans(projectPath: string, list: HistoryList) {
+		const old = list.old_scans_past_limit;
+		if (old.length === 0 || this.keptOldScans.has(projectPath)) {
+			return;
+		}
+		const deleteLabel = `Delete ${old.length} oldest`;
+		const choice = await vscode.window.showInformationMessage(
+			`${old.length} ${old.length === 1 ? 'scan is' : 'scans are'} older than the newest ${list.old_scans_limit}. Delete ${old.length === 1 ? 'it' : 'them'}?`,
+			deleteLabel, 'Keep'
+		);
+		if (choice === deleteLabel) {
+			await this.deleteScans(old);
+		} else {
+			// "Keep", or the notice was closed: do not ask again this session.
+			this.keptOldScans.add(projectPath);
+		}
+	}
+
+	private async deleteScans(scanIds: number[]) {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		if (!folder) {
+			return;
+		}
+		try {
+			const output = await this.history<{ deleted: number[] }>(['delete', folder.uri.fsPath, ...scanIds.map(String)]);
+			if ('error' in output) {
+				vscode.window.showErrorMessage(output.error.message);
+			} else {
+				this.onScansDeleted(output.deleted);
+				vscode.window.showInformationMessage(
+					`Deleted ${output.deleted.length} ${output.deleted.length === 1 ? 'scan' : 'scans'} from the history.`);
+			}
+		} catch (error) {
+			this.log.appendLine(`Scans could not be deleted: ${error}`);
+			vscode.window.showErrorMessage('SecureFlow could not delete from the history. See the SecureFlow output log.');
+		}
+		await this.refresh();
 	}
 
 	// The "Start a new history" button, shown only when the file is damaged.
@@ -328,7 +400,11 @@ function rowHtml(scan: StoredScan, newest: boolean, open: boolean, isPicked: boo
 				<span class="badge ${statusClass}">${escapeHtml(STATUS_LABEL[scan.scan_status] ?? scan.scan_status)}</span>
 				<span class="muted">${escapeHtml(MODE_LABEL[scan.scan_mode] ?? scan.scan_mode)}</span>
 			</div>
-			<div class="muted">${counts}</div>
+			<div class="row bottom">
+				<span class="muted">${counts}</span>
+				<button class="link danger" data-action="delete" data-scan-id="${scan.scan_id}"
+					title="Delete this scan from the history" aria-label="Delete the scan from ${escapeHtml(formatDate(scan.started_at))}">Delete</button>
+			</div>
 		</div>`;
 }
 
@@ -346,6 +422,9 @@ const HISTORY_STYLE = `
 	.compare-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 2px 4px; }
 	.compare-bar button.primary:disabled { opacity: 0.5; cursor: default; }
 	.hint { margin: 0 2px 8px; }
+	.scan .row.bottom { justify-content: space-between; margin-bottom: 0; }
+	button.link.danger { color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+	button.link.danger:hover { color: var(--vscode-errorForeground); }
 	.scan input[type="checkbox"] { margin: 0; cursor: pointer; }
 	.top { display: flex; justify-content: space-between; align-items: center; margin: 0 2px 8px; }
 	.scan { cursor: pointer; }
@@ -381,7 +460,7 @@ const SCRIPT = `
 	});
 	document.addEventListener('keydown', (event) => {
 		const row = event.target.closest && event.target.closest('.scan');
-		if (row && event.key === 'Enter' && event.target.tagName !== 'INPUT') {
+		if (row && event.key === 'Enter' && event.target.tagName !== 'INPUT' && event.target.tagName !== 'BUTTON') {
 			vscode.postMessage({ type: 'open', scanId: Number(row.dataset.scanId) });
 		}
 	});
