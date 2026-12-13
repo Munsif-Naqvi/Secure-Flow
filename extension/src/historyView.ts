@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { runEngine } from './engine';
 import { escapeHtml, formatDate, STYLE } from './resultsView';
-import { HistoryError, HistoryList, ScanResult, StoredScan } from './types';
+import { CompareResult, HistoryError, HistoryList, ScanResult, StoredScan } from './types';
 
 // The "History" list in the SecureFlow side panel (SRS 4.12, HIST-1 and HIST-3).
 //
@@ -27,12 +27,16 @@ export class HistoryView implements vscode.WebviewViewProvider {
 	private loadNumber = 0;
 	// The stored scan shown in the Results view right now, if any; its row is highlighted.
 	private openScanId: number | undefined;
+	// The scans ticked for "Compare selected", at most two, in the order ticked.
+	private picked: number[] = [];
 
 	constructor(
 		private readonly engineMain: string,
 		private readonly log: vscode.OutputChannel,
 		// Shows a stored scan in the Results view (HIST-4).
 		private readonly showInResults: (projectPath: string, scanId: number, result: ScanResult) => void,
+		// Shows the comparison of two scans in its editor tab (HIST-6).
+		private readonly showComparison: (projectPath: string, comparison: CompareResult) => void,
 	) {}
 
 	// Called by the Results view: which stored scan it shows (undefined = the latest).
@@ -72,6 +76,11 @@ export class HistoryView implements vscode.WebviewViewProvider {
 		this.setState({ kind: 'loading' });
 		const next = await this.readList(folder.uri.fsPath);
 		if (thisLoad === this.loadNumber) {
+			// Forget ticks on scans that are no longer in the list (deleted).
+			if (next.kind === 'list') {
+				const ids = next.list.scans.map((scan) => scan.scan_id);
+				this.picked = this.picked.filter((id) => ids.includes(id));
+			}
 			this.setState(next);
 		}
 	}
@@ -99,6 +108,16 @@ export class HistoryView implements vscode.WebviewViewProvider {
 	private async onMessage(message: { type: string; scanId?: number }) {
 		if (message.type === 'open' && message.scanId !== undefined) {
 			await this.openScan(message.scanId);
+		} else if (message.type === 'pick' && message.scanId !== undefined) {
+			this.pick(message.scanId);
+		} else if (message.type === 'compare' && this.picked.length === 2) {
+			await this.compare(this.picked[0], this.picked[1]);
+		} else if (message.type === 'comparePrevious' && this.state.kind === 'list') {
+			// The newest two completed scans: "what changed since last time?"
+			const [later, earlier] = comparable(this.state.list.scans);
+			if (later && earlier) {
+				await this.compare(earlier.scan_id, later.scan_id);
+			}
 		} else if (message.type === 'refresh') {
 			await this.refresh();
 		} else if (message.type === 'scan') {
@@ -128,6 +147,39 @@ export class HistoryView implements vscode.WebviewViewProvider {
 		} catch (error) {
 			this.log.appendLine(`Stored scan ${scanId} could not be read: ${error}`);
 			vscode.window.showErrorMessage('SecureFlow could not open that scan. See the SecureFlow output log.');
+		}
+	}
+
+	// Ticks or unticks a scan. Ticking a third scan unticks the first one, so
+	// at most two are ever ticked.
+	private pick(scanId: number) {
+		if (this.picked.includes(scanId)) {
+			this.picked = this.picked.filter((id) => id !== scanId);
+		} else {
+			this.picked = [...this.picked, scanId].slice(-2);
+		}
+		this.setState(this.state);
+	}
+
+	// HIST-6: `--history compare` groups the findings as new, still there and
+	// gone; the engine works out which of the two scans is the earlier one.
+	private async compare(firstId: number, secondId: number) {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		if (!folder) {
+			return;
+		}
+		const projectPath = folder.uri.fsPath;
+		try {
+			const output = await this.history<CompareResult>(['compare', projectPath, String(firstId), String(secondId)]);
+			if ('error' in output) {
+				vscode.window.showWarningMessage(output.error.message);
+				await this.refresh();
+				return;
+			}
+			this.showComparison(projectPath, output);
+		} catch (error) {
+			this.log.appendLine(`Scans ${firstId} and ${secondId} could not be compared: ${error}`);
+			vscode.window.showErrorMessage('SecureFlow could not compare those scans. See the SecureFlow output log.');
 		}
 	}
 
@@ -163,12 +215,12 @@ export class HistoryView implements vscode.WebviewViewProvider {
 	private setState(state: HistoryState) {
 		this.state = state;
 		if (this.view) {
-			this.view.webview.html = pageHtml(this.state, this.openScanId);
+			this.view.webview.html = pageHtml(this.state, this.openScanId, this.picked);
 		}
 	}
 }
 
-export function pageHtml(state: HistoryState, openScanId?: number): string {
+export function pageHtml(state: HistoryState, openScanId?: number, picked: number[] = []): string {
 	let body: string;
 	if (state.kind === 'noFolder') {
 		body = `<p class="muted">Open a Flask project folder to see its scan history.</p>`;
@@ -181,7 +233,7 @@ export function pageHtml(state: HistoryState, openScanId?: number): string {
 			<p class="muted">No scans stored for this project yet. Every scan is saved here, so you can look back at it later.</p>
 			<button class="primary" data-action="scan">Scan Project</button>`;
 	} else {
-		body = listHtml(state.list, openScanId);
+		body = listHtml(state.list, openScanId, picked);
 	}
 
 	// A random "nonce" lets only our own script run on the page (a VS Code security rule).
@@ -218,21 +270,47 @@ function errorHtml(errorKind: string, message: string): string {
 }
 
 // HIST-3: newest first, with date, mode, status and counts.
-function listHtml(list: HistoryList, openScanId?: number): string {
+function listHtml(list: HistoryList, openScanId: number | undefined, picked: number[]): string {
 	const count = list.scans.length;
-	const rows = list.scans.map((scan, position) => rowHtml(scan, position === 0, scan.scan_id === openScanId)).join('');
+	const rows = list.scans
+		.map((scan, position) => rowHtml(scan, position === 0, scan.scan_id === openScanId, picked.includes(scan.scan_id)))
+		.join('');
 	return `
 		<div class="top">
 			<span class="muted">${count} ${count === 1 ? 'scan' : 'scans'} stored, newest first</span>
 			<button class="link" data-action="refresh" title="Read the history again">Refresh</button>
 		</div>
+		${compareBarHtml(list.scans, picked)}
 		${rows}`;
+}
+
+// Only completed scans have results to compare.
+function comparable(scans: StoredScan[]): StoredScan[] {
+	return scans.filter((scan) => scan.scan_status === 'completed');
+}
+
+// SRS 4.12 alternate flow: with only one scan, Compare is disabled and the
+// panel says "Run another scan to compare results."
+function compareBarHtml(scans: StoredScan[], picked: number[]): string {
+	if (comparable(scans).length < 2) {
+		return `
+		<div class="compare-bar">
+			<button class="primary" disabled>Compare</button>
+			<span class="muted small">Run another scan to compare results.</span>
+		</div>`;
+	}
+	return `
+		<div class="compare-bar">
+			<button class="primary" data-action="compare" ${picked.length === 2 ? '' : 'disabled'}>Compare selected (${picked.length} of 2)</button>
+			<button class="link" data-action="comparePrevious" title="Compare the newest scan with the one before it">Latest vs previous</button>
+		</div>
+		<p class="muted small hint">Tick two scans to compare them.</p>`;
 }
 
 const MODE_LABEL: Record<string, string> = { code_only: 'Code only', full: 'Full scan' };
 const STATUS_LABEL: Record<string, string> = { completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed' };
 
-function rowHtml(scan: StoredScan, newest: boolean, open: boolean): string {
+function rowHtml(scan: StoredScan, newest: boolean, open: boolean, isPicked: boolean): string {
 	const statusClass = scan.scan_status === 'completed' ? 'unconfirmed' : 'medium';
 	// A failed or cancelled scan has no complete results, so its counts mean nothing.
 	const counts = scan.scan_status === 'completed'
@@ -242,6 +320,7 @@ function rowHtml(scan: StoredScan, newest: boolean, open: boolean): string {
 		<div class="card scan${open ? ' selected' : ''}" role="button" tabindex="0" data-scan-id="${scan.scan_id}"
 			title="Open this scan's results">
 			<div class="row">
+				${pickBoxHtml(scan, isPicked)}
 				<b>${escapeHtml(formatDate(scan.started_at))}</b>
 				${newest ? '<span class="badge latest">Latest</span>' : ''}
 			</div>
@@ -253,7 +332,21 @@ function rowHtml(scan: StoredScan, newest: boolean, open: boolean): string {
 		</div>`;
 }
 
+// The tick box for "Compare selected". A failed or cancelled scan cannot be ticked.
+function pickBoxHtml(scan: StoredScan, isPicked: boolean): string {
+	const date = escapeHtml(formatDate(scan.started_at));
+	if (scan.scan_status !== 'completed') {
+		return `<input type="checkbox" disabled title="Only completed scans can be compared" aria-label="Cannot compare the scan from ${date}">`;
+	}
+	return `<input type="checkbox" data-action="pick" data-scan-id="${scan.scan_id}" ${isPicked ? 'checked' : ''}
+		title="Tick to compare" aria-label="Compare the scan from ${date}">`;
+}
+
 const HISTORY_STYLE = `
+	.compare-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 2px 4px; }
+	.compare-bar button.primary:disabled { opacity: 0.5; cursor: default; }
+	.hint { margin: 0 2px 8px; }
+	.scan input[type="checkbox"] { margin: 0; cursor: pointer; }
 	.top { display: flex; justify-content: space-between; align-items: center; margin: 0 2px 8px; }
 	.scan { cursor: pointer; }
 	.scan:hover { background: var(--vscode-list-hoverBackground); }
@@ -275,8 +368,11 @@ const SCRIPT = `
 	document.addEventListener('click', (event) => {
 		const button = event.target.closest('[data-action]');
 		if (button) {
-			vscode.postMessage({ type: button.dataset.action });
+			vscode.postMessage({ type: button.dataset.action, scanId: Number(button.dataset.scanId) });
 			return;
+		}
+		if (event.target.closest('input')) {
+			return; // a disabled tick box: do not open the scan
 		}
 		const row = event.target.closest('.scan');
 		if (row) {
@@ -285,7 +381,7 @@ const SCRIPT = `
 	});
 	document.addEventListener('keydown', (event) => {
 		const row = event.target.closest && event.target.closest('.scan');
-		if (row && event.key === 'Enter') {
+		if (row && event.key === 'Enter' && event.target.tagName !== 'INPUT') {
 			vscode.postMessage({ type: 'open', scanId: Number(row.dataset.scanId) });
 		}
 	});

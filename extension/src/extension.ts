@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { ResultsView } from './resultsView';
 import { HistoryView } from './historyView';
+import { CompareView } from './compareView';
 import { findEngine, runEngine } from './engine';
 import { LastScan, MARK_PUBLIC_COMMAND, MarkPublicActions, markPublic } from './markPublic';
 import { Finding, ScanResult } from './types';
@@ -22,8 +23,10 @@ export function activate(context: vscode.ExtensionContext) {
 	statusBar.command = 'secureflow.showResults';
 
 	resultsView = new ResultsView(() => lastScan, (scanId) => historyView.markOpen(scanId));
+	const compareView = new CompareView();
 	historyView = new HistoryView(findEngine(context), log,
-		(projectPath, scanId, result) => resultsView.showStoredScan(projectPath, scanId, result));
+		(projectPath, scanId, result) => resultsView.showStoredScan(projectPath, scanId, result),
+		(projectPath, comparison) => compareView.show(projectPath, comparison));
 
 	context.subscriptions.push(
 		diagnostics,
