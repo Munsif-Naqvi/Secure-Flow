@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { runEngine } from './engine';
-import { escapeHtml, STYLE } from './resultsView';
-import { HistoryError, HistoryList, StoredScan } from './types';
+import { escapeHtml, formatDate, STYLE } from './resultsView';
+import { HistoryError, HistoryList, ScanResult, StoredScan } from './types';
 
 // The "History" list in the SecureFlow side panel (SRS 4.12, HIST-1 and HIST-3).
 //
@@ -25,8 +25,23 @@ export class HistoryView implements vscode.WebviewViewProvider {
 	// Each load gets a number; only the newest load may change the list, so a
 	// slow, older load can never overwrite a newer one.
 	private loadNumber = 0;
+	// The stored scan shown in the Results view right now, if any; its row is highlighted.
+	private openScanId: number | undefined;
 
-	constructor(private readonly engineMain: string, private readonly log: vscode.OutputChannel) {}
+	constructor(
+		private readonly engineMain: string,
+		private readonly log: vscode.OutputChannel,
+		// Shows a stored scan in the Results view (HIST-4).
+		private readonly showInResults: (projectPath: string, scanId: number, result: ScanResult) => void,
+	) {}
+
+	// Called by the Results view: which stored scan it shows (undefined = the latest).
+	public markOpen(scanId: number | undefined) {
+		if (this.openScanId !== scanId) {
+			this.openScanId = scanId;
+			this.setState(this.state);
+		}
+	}
 
 	public resolveWebviewView(webviewView: vscode.WebviewView) {
 		this.view = webviewView;
@@ -81,13 +96,38 @@ export class HistoryView implements vscode.WebviewViewProvider {
 		return JSON.parse(run.stdout);
 	}
 
-	private async onMessage(message: { type: string }) {
-		if (message.type === 'refresh') {
+	private async onMessage(message: { type: string; scanId?: number }) {
+		if (message.type === 'open' && message.scanId !== undefined) {
+			await this.openScan(message.scanId);
+		} else if (message.type === 'refresh') {
 			await this.refresh();
 		} else if (message.type === 'scan') {
 			await vscode.commands.executeCommand('secureflow.scanProject');
 		} else if (message.type === 'newHistory') {
 			await this.startNewHistory();
+		}
+	}
+
+	// HIST-4: clicking a row reads that scan with `--history show` and shows it in Results.
+	private async openScan(scanId: number) {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		if (!folder) {
+			return;
+		}
+		const projectPath = folder.uri.fsPath;
+		try {
+			const output = await this.history<{ scan_id: number; result: ScanResult }>(['show', projectPath, String(scanId)]);
+			if ('error' in output) {
+				// For example the scan was deleted meanwhile: say so and read the list again.
+				vscode.window.showWarningMessage(output.error.message);
+				await this.refresh();
+				return;
+			}
+			this.showInResults(projectPath, scanId, output.result);
+			await vscode.commands.executeCommand('secureflow.showResults');
+		} catch (error) {
+			this.log.appendLine(`Stored scan ${scanId} could not be read: ${error}`);
+			vscode.window.showErrorMessage('SecureFlow could not open that scan. See the SecureFlow output log.');
 		}
 	}
 
@@ -123,12 +163,12 @@ export class HistoryView implements vscode.WebviewViewProvider {
 	private setState(state: HistoryState) {
 		this.state = state;
 		if (this.view) {
-			this.view.webview.html = pageHtml(this.state);
+			this.view.webview.html = pageHtml(this.state, this.openScanId);
 		}
 	}
 }
 
-export function pageHtml(state: HistoryState): string {
+export function pageHtml(state: HistoryState, openScanId?: number): string {
 	let body: string;
 	if (state.kind === 'noFolder') {
 		body = `<p class="muted">Open a Flask project folder to see its scan history.</p>`;
@@ -141,7 +181,7 @@ export function pageHtml(state: HistoryState): string {
 			<p class="muted">No scans stored for this project yet. Every scan is saved here, so you can look back at it later.</p>
 			<button class="primary" data-action="scan">Scan Project</button>`;
 	} else {
-		body = listHtml(state.list);
+		body = listHtml(state.list, openScanId);
 	}
 
 	// A random "nonce" lets only our own script run on the page (a VS Code security rule).
@@ -178,9 +218,9 @@ function errorHtml(errorKind: string, message: string): string {
 }
 
 // HIST-3: newest first, with date, mode, status and counts.
-function listHtml(list: HistoryList): string {
+function listHtml(list: HistoryList, openScanId?: number): string {
 	const count = list.scans.length;
-	const rows = list.scans.map((scan, position) => rowHtml(scan, position === 0)).join('');
+	const rows = list.scans.map((scan, position) => rowHtml(scan, position === 0, scan.scan_id === openScanId)).join('');
 	return `
 		<div class="top">
 			<span class="muted">${count} ${count === 1 ? 'scan' : 'scans'} stored, newest first</span>
@@ -192,14 +232,15 @@ function listHtml(list: HistoryList): string {
 const MODE_LABEL: Record<string, string> = { code_only: 'Code only', full: 'Full scan' };
 const STATUS_LABEL: Record<string, string> = { completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed' };
 
-function rowHtml(scan: StoredScan, newest: boolean): string {
+function rowHtml(scan: StoredScan, newest: boolean, open: boolean): string {
 	const statusClass = scan.scan_status === 'completed' ? 'unconfirmed' : 'medium';
 	// A failed or cancelled scan has no complete results, so its counts mean nothing.
 	const counts = scan.scan_status === 'completed'
 		? `${scan.suspects_found} ${scan.suspects_found === 1 ? 'suspect' : 'suspects'} · ${scan.problems_confirmed} confirmed`
 		: 'No results';
 	return `
-		<div class="card scan">
+		<div class="card scan${open ? ' selected' : ''}" role="button" tabindex="0" data-scan-id="${scan.scan_id}"
+			title="Open this scan's results">
 			<div class="row">
 				<b>${escapeHtml(formatDate(scan.started_at))}</b>
 				${newest ? '<span class="badge latest">Latest</span>' : ''}
@@ -212,19 +253,12 @@ function rowHtml(scan: StoredScan, newest: boolean): string {
 		</div>`;
 }
 
-// "13 Dec 2026, 10:41", in the developer's own time zone. The engine stores UTC.
-export function formatDate(isoText: string): string {
-	const date = new Date(isoText);
-	if (isNaN(date.getTime())) {
-		return isoText;
-	}
-	return date.toLocaleString(undefined, {
-		day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
-	});
-}
-
 const HISTORY_STYLE = `
 	.top { display: flex; justify-content: space-between; align-items: center; margin: 0 2px 8px; }
+	.scan { cursor: pointer; }
+	.scan:hover { background: var(--vscode-list-hoverBackground); }
+	.scan:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+	.scan.selected { border-color: var(--vscode-focusBorder); }
 	.scan .row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 	.badge.latest { color: var(--vscode-textLink-foreground); }
 	.actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
@@ -234,13 +268,25 @@ const HISTORY_STYLE = `
 	button.link:hover { text-decoration: underline; }
 `;
 
-// Runs inside the panel: each button sends its data-action to the extension.
+// Runs inside the panel: each button sends its data-action to the extension,
+// and clicking a scan row (or Enter on it) asks to open that scan.
 const SCRIPT = `
 	const vscode = acquireVsCodeApi();
 	document.addEventListener('click', (event) => {
 		const button = event.target.closest('[data-action]');
 		if (button) {
 			vscode.postMessage({ type: button.dataset.action });
+			return;
+		}
+		const row = event.target.closest('.scan');
+		if (row) {
+			vscode.postMessage({ type: 'open', scanId: Number(row.dataset.scanId) });
+		}
+	});
+	document.addEventListener('keydown', (event) => {
+		const row = event.target.closest && event.target.closest('.scan');
+		if (row && event.key === 'Enter') {
+			vscode.postMessage({ type: 'open', scanId: Number(row.dataset.scanId) });
 		}
 	});
 `;

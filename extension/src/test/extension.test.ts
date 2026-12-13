@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as vscode from 'vscode';
-import { formatDate } from '../historyView';
+import { formatDate } from '../resultsView';
 
 suite('SecureFlow: Scan Project', () => {
 	test('underlines the unprotected routes of the tiny app', async () => {

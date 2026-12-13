@@ -4,10 +4,12 @@ import { Finding, ScanResult } from './types';
 import { LastScan, MARK_PUBLIC_COMMAND, canMark } from './markPublic';
 
 // What the side panel is showing right now.
-type ViewState =
+// A 'results' state with storedScanId shows an older scan read from the scan
+// history (HIST-4); without it, it is the scan that just ran.
+export type ViewState =
 	| { kind: 'noScan' }
 	| { kind: 'scanning'; folderName: string }
-	| { kind: 'results'; projectPath: string; result: ScanResult };
+	| { kind: 'results'; projectPath: string; result: ScanResult; storedScanId?: number };
 
 // The results list in the SecureFlow side panel
 
@@ -16,8 +18,16 @@ export class ResultsView implements vscode.WebviewViewProvider {
 
 	private view?: vscode.WebviewView;
 	private state: ViewState = { kind: 'noScan' };
+	// The latest scan's results, kept while an older scan is shown, so
+	// "Back to latest" can bring them back without scanning again.
+	private latest: ViewState = { kind: 'noScan' };
 
-	constructor(private readonly lastScan: () => LastScan | undefined) {}
+	constructor(
+		private readonly lastScan: () => LastScan | undefined,
+		// Told which stored scan is on screen (undefined = the latest), so the
+		// History list can highlight that row.
+		private readonly onStoredScanShown: (scanId: number | undefined) => void = () => {},
+	) {}
 
 	public resolveWebviewView(webviewView: vscode.WebviewView) {
 		this.view = webviewView;
@@ -28,11 +38,29 @@ export class ResultsView implements vscode.WebviewViewProvider {
 
 	public showScanning(folderName: string) {
 		this.state = { kind: 'scanning', folderName };
+		this.onStoredScanShown(undefined);
 		this.render();
 	}
 
 	public showResults(projectPath: string, result: ScanResult) {
 		this.state = { kind: 'results', projectPath, result };
+		this.latest = this.state;
+		this.onStoredScanShown(undefined);
+		this.render();
+	}
+
+	// HIST-4: shows a scan from the history. Only the list changes: the
+	// underlines in the code, the status bar and "Mark as public" stay on the
+	// latest scan, because the code may have changed since this older scan.
+	public showStoredScan(projectPath: string, scanId: number, result: ScanResult) {
+		this.state = { kind: 'results', projectPath, result, storedScanId: scanId };
+		this.onStoredScanShown(scanId);
+		this.render();
+	}
+
+	public showLatest() {
+		this.state = this.latest;
+		this.onStoredScanShown(undefined);
 		this.render();
 	}
 
@@ -44,7 +72,10 @@ export class ResultsView implements vscode.WebviewViewProvider {
 	private async onMessage(message: { type: string; index?: number }) {
 		if (message.type === 'scan') {
 			await vscode.commands.executeCommand('secureflow.scanProject');
-		} else if (message.type === 'markPublic' && this.state.kind === 'results' && message.index !== undefined) {
+		} else if (message.type === 'latest') {
+			this.showLatest();
+		} else if (message.type === 'markPublic' && this.state.kind === 'results'
+			&& this.state.storedScanId === undefined && message.index !== undefined) {
 			const finding = this.state.result.findings[message.index];
 			if (finding && this.lastScan()) {
 				await vscode.commands.executeCommand(MARK_PUBLIC_COMMAND, finding);
@@ -93,7 +124,18 @@ export function escapeHtml(text: string): string {
 		.replace(/"/g, '&quot;');
 }
 
-function pageHtml(state: ViewState): string {
+// "13 Dec 2026, 10:41", in the developer's own time zone. The engine stores UTC.
+export function formatDate(isoText: string): string {
+	const date = new Date(isoText);
+	if (isNaN(date.getTime())) {
+		return isoText;
+	}
+	return date.toLocaleString(undefined, {
+		day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+	});
+}
+
+export function pageHtml(state: ViewState): string {
 	let body: string;
 	if (state.kind === 'noScan') {
 		body = `
@@ -103,8 +145,10 @@ function pageHtml(state: ViewState): string {
 		body = `
 			<h2>Scanning ${escapeHtml(state.folderName)}</h2>
 			<p class="muted">Reading the code. Nothing is run and nothing leaves this computer.</p>`;
+	} else if (state.storedScanId !== undefined) {
+		body = storedBannerHtml(state.result) + resultsHtml(state.result, false);
 	} else {
-		body = resultsHtml(state.result);
+		body = resultsHtml(state.result, true);
 	}
 
 	// A random "nonce" lets only our own script run on the page (a VS Code security rule).
@@ -124,7 +168,31 @@ ${body}
 </html>`;
 }
 
-function resultsHtml(result: ScanResult): string {
+// The banner above an older scan from the history: which scan it is, and a
+// way back to the latest results.
+function storedBannerHtml(result: ScanResult): string {
+	return `
+		<div class="card banner">
+			<div><b>Stored scan from ${escapeHtml(formatDate(result.scan.started_at))}</b></div>
+			<p class="muted small">The code may have changed since this scan, so line numbers can be off.
+				The underlines in your code still show the latest scan.</p>
+			<button class="secondary" data-action="latest">Back to latest</button>
+		</div>`;
+}
+
+// `canMarkHere` is false for an older scan: marking a route public changes the
+// code as it is now, so it is offered only on the latest scan.
+function resultsHtml(result: ScanResult, canMarkHere: boolean): string {
+	if (result.scan.scan_status === 'failed') {
+		// A failed scan (shown from the history) has no results to list.
+		return `
+		<div class="card summary">
+			<div class="headline">This scan failed</div>
+			<p class="muted">${escapeHtml(result.scan.error_message ?? 'The scan stopped with an error.')}</p>
+			<p class="muted">Nothing was found, because the scan did not finish.</p>
+		</div>
+		<div class="footer"><button class="primary" data-action="scan">Scan again</button></div>`;
+	}
 	const count = result.findings.length;
 
 	const summary = `
@@ -149,7 +217,7 @@ function resultsHtml(result: ScanResult): string {
 		list = '';
 		for (const [problemType, text] of Object.entries(PROBLEM_TYPES)) {
 			const cards = result.findings
-				.map((finding, index) => (finding.problem_type === problemType ? cardHtml(result, finding, index) : ''))
+				.map((finding, index) => (finding.problem_type === problemType ? cardHtml(result, finding, index, canMarkHere) : ''))
 				.join('');
 			const groupCount = result.findings.filter((finding) => finding.problem_type === problemType).length;
 			if (groupCount > 0) {
@@ -164,7 +232,7 @@ function resultsHtml(result: ScanResult): string {
 		<div class="footer"><button class="primary" data-action="scan">Scan again</button></div>`;
 }
 
-function cardHtml(result: ScanResult, finding: Finding, index: number): string {
+function cardHtml(result: ScanResult, finding: Finding, index: number, canMarkHere: boolean): string {
 	// Findings do not carry HTTP methods, so take them from the matching route.
 	const route = result.routes.find(
 		(r) => r.file_path === finding.file_path && r.line_number === finding.line_number
@@ -176,7 +244,8 @@ function cardHtml(result: ScanResult, finding: Finding, index: number): string {
 	// missing-login card without selecting the card first. (Inside the details
 	// it vanished after each scan, because a new scan redraws the list with no
 	// card selected.)
-	const markButton = canMark(finding)
+	const markable = canMarkHere && canMark(finding);
+	const markButton = markable
 		? `<div class="mark">
 				<button class="secondary" data-action="markPublic" data-index="${index}" title="Adds # secureflow: public above this route and scans again">Mark as public</button>
 				<span class="muted small">Only if this route is meant for everyone.</span>
@@ -195,7 +264,7 @@ function cardHtml(result: ScanResult, finding: Finding, index: number): string {
 				<span class="badge unconfirmed">Unconfirmed</span>
 				<p>${escapeHtml(finding.explanation)}</p>
 				<p class="muted">Unconfirmed means SecureFlow found this by reading the code. It has not been tested on a running copy of the app.</p>
-				${canMark(finding) ? '<p class="muted small">A wrong mark hides a real problem.</p>' : ''}
+				${markable ? '<p class="muted small">A wrong mark hides a real problem.</p>' : ''}
 			</div>
 		</div>`;
 }
@@ -237,6 +306,8 @@ export const STYLE = `
 	.small { font-size: 0.9em; }
 	.mark { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	.footer { margin-top: 12px; }
+	.banner { border-color: var(--vscode-textLink-foreground); }
+	.banner button.secondary { margin-top: 2px; }
 `;
 
 // Runs inside the panel. Clicking a finding selects it (showing its
@@ -252,6 +323,10 @@ const SCRIPT = `
 	document.addEventListener('click', (event) => {
 		if (event.target.closest('[data-action="scan"]')) {
 			vscode.postMessage({ type: 'scan' });
+			return;
+		}
+		if (event.target.closest('[data-action="latest"]')) {
+			vscode.postMessage({ type: 'latest' });
 			return;
 		}
 		const mark = event.target.closest('[data-action="markPublic"]');

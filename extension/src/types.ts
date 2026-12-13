@@ -22,7 +22,13 @@ export interface Route {
 
 export interface ScanResult {
 	schema_version: string;
-	scan: { files_scanned: number };
+	scan: {
+		scan_mode: string;
+		scan_status: string; // completed | cancelled | failed
+		started_at: string;
+		files_scanned: number;
+		error_message?: string; // only on a failed scan
+	};
 	routes: Route[];
 	findings: Finding[];
 	summary: { suspects_found: number; problems_confirmed: number };
