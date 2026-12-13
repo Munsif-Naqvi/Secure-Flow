@@ -2,6 +2,7 @@
 
 Usage:
     python engine/main.py [--save-history] <project_folder>
+    python engine/main.py --history <command> <project_folder> [scan_id ...]
 
 Prints the scan result as JSON on standard output, in the format of
 docs/04-findings.schema.json.
@@ -10,6 +11,9 @@ With --save-history the scan is also stored in the project's scan history
 database, <project_folder>/.secureflow/secureflow.db (secureflow/history.py,
 SRS 4.12). The VS Code extension always passes it. Without it the engine
 writes nothing, so tests and the scorer leave the corpus folders untouched.
+
+With --history the engine does not scan: it lists, shows, compares or deletes
+stored scans for the "Show Scan History" panel (secureflow/history_commands.py).
 
 Midterm step 4: the engine finds the Flask routes (secureflow/routes.py),
 detects each route's login protections (secureflow/protections.py) and lists
@@ -28,7 +32,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
-from secureflow import history
+from secureflow import history, history_commands
 from secureflow.developer_marks import add_developer_marks
 from secureflow.ownership_check import missing_ownership_findings
 from secureflow.protections import add_protections
@@ -106,6 +110,8 @@ def scan(project_path):
 
 def main(argv):
     arguments = argv[1:]
+    if arguments[:1] == ["--history"]:
+        return history_commands.main(arguments[1:])
     save = "--save-history" in arguments
     if save:
         arguments.remove("--save-history")

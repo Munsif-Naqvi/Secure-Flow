@@ -364,3 +364,214 @@ def old_scans_past_limit(connection, project_path, limit=OLD_SCANS_LIMIT):
     and does so only if the developer says yes.
     """
     return [scan["scan_id"] for scan in list_scans(connection, project_path)[limit:]]
+
+
+# ---------------------------------------------------------------------------
+# Reading the history for the "Show Scan History" panel (HIST-1, 3, 4, 6, 9).
+# The extension runs `main.py --history ...` and these functions answer.
+# ---------------------------------------------------------------------------
+
+
+class HistoryDamaged(Exception):
+    """The history file exists but cannot be read as our database.
+
+    Reading never renames the file. The panel shows "Scan history could not be
+    opened." and the developer chooses "Start a new history" (start_new_history).
+    """
+
+
+class ScanNotFound(Exception):
+    """No stored scan of this project has that scan_id."""
+
+
+def open_existing_history(project_path):
+    """Open the project's history only to read it (or delete a scan).
+
+    Returns None when the project has no history file yet. Unlike
+    open_history, this never creates a file and never renames a damaged one.
+    Raises HistoryUnavailable (locked, or too new) or HistoryDamaged.
+    """
+    path = history_path(project_path)
+    if not os.path.isfile(path):
+        return None
+    connection = sqlite3.connect(path, timeout=5)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise HistoryDamaged("Scan history could not be opened: the file is damaged.")
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise HistoryUnavailable(
+                "Scan history was made by a newer SecureFlow (version " + str(version) + ")."
+            )
+        if version == 0:
+            # An empty file (no tables) is just an empty history. Anything else
+            # with version 0 is not a file we made.
+            if connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]:
+                raise HistoryDamaged("Scan history could not be opened: unknown file layout.")
+            connection.close()
+            return None
+        return connection
+    except sqlite3.OperationalError as error:
+        connection.close()
+        raise HistoryUnavailable("Scan history could not be opened: " + str(error)) from error
+    except sqlite3.DatabaseError as error:
+        connection.close()
+        raise HistoryDamaged("Scan history could not be opened: " + str(error)) from error
+    except BaseException:
+        connection.close()
+        raise
+
+
+def start_new_history(project_path):
+    """The "Start a new history" button: put the old file aside and start an empty one.
+
+    The old file is renamed (secureflow.db.damaged, -2, ...), never deleted
+    (HIST-11). Returns the name it was renamed to, or None if there was no file.
+    """
+    path = history_path(project_path)
+    renamed_to = put_aside_damaged_file(path) if os.path.exists(path) else None
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    connect_and_prepare(path).close()
+    return os.path.basename(renamed_to) if renamed_to else None
+
+
+def stored_scan(connection, project_path, scan_id):
+    """One stored scan of this project, rebuilt in the engine's JSON format (HIST-4).
+
+    The result has the same shape as a fresh scan (docs/04-findings.schema.json),
+    so the extension's results view can show it unchanged. Two values are not
+    columns of the scan table, so they are read back from the scan's log lines,
+    which save_scan writes from the result: the number of files read, and the
+    files that were skipped.
+    """
+    row = connection.execute(
+        "SELECT scan_mode, scan_status, started_at, finished_at, suspects_found,"
+        " problems_confirmed FROM scan JOIN project USING (project_id)"
+        " WHERE scan.scan_id = ? AND project.root_path = ?",
+        (scan_id, project_path),
+    ).fetchone()
+    if row is None:
+        raise ScanNotFound("No stored scan " + str(scan_id) + " for this project.")
+    mode, status, started_at, finished_at, suspects, confirmed = row
+
+    files_scanned, files_skipped, error_message = 0, [], None
+    for step, message in connection.execute(
+        "SELECT scan_step, log_message FROM scan_log_entry WHERE scan_id = ? ORDER BY log_id",
+        (scan_id,),
+    ):
+        if message.startswith("Read ") and message.endswith(" Python files."):
+            files_scanned = int(message[len("Read "):-len(" Python files.")])
+        elif step == "Reading code" and message.startswith("Skipped ") and ": " in message:
+            file_path, reason = message[len("Skipped "):].split(": ", 1)
+            files_skipped.append({"file_path": file_path, "reason": reason})
+        elif status == "failed" and step == "Finding suspects":
+            error_message = message
+
+    scan = {
+        "project_path": project_path,
+        "scan_mode": mode,
+        "scan_status": status,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "files_scanned": files_scanned,
+        "files_skipped": files_skipped,
+    }
+    if error_message:
+        scan["error_message"] = error_message
+
+    routes = [
+        {"url_path": url_path, "http_methods": json.loads(methods), "file_path": file_path,
+         "line_number": line, "protections_found": json.loads(protections or "[]")}
+        for url_path, methods, file_path, line, protections in connection.execute(
+            "SELECT url_path, http_methods, file_path, line_number, protections_found"
+            " FROM route WHERE scan_id = ? ORDER BY route_id", (scan_id,))
+    ]
+    return {
+        "schema_version": "1.0",
+        "scan": scan,
+        "routes": routes,
+        "findings": stored_findings(connection, scan_id),
+        "summary": {"suspects_found": suspects, "problems_confirmed": confirmed},
+    }
+
+
+def stored_findings(connection, scan_id):
+    """The findings of one stored scan, in the engine's JSON format, in code order."""
+    rows = connection.execute(
+        "SELECT finding_match_key, problem_class, problem_type, severity, finding_status,"
+        " route.url_path, finding.file_path, finding.line_number, explanation"
+        " FROM finding JOIN route USING (route_id)"
+        " WHERE finding.scan_id = ? ORDER BY finding.file_path, finding.line_number,"
+        " finding.finding_id",
+        (scan_id,),
+    ).fetchall()
+    names = ["finding_match_key", "problem_class", "problem_type", "severity",
+             "finding_status", "url_path", "file_path", "line_number", "explanation"]
+    return [dict(zip(names, row)) for row in rows]
+
+
+def compare_scans(connection, project_path, first_id, second_id):
+    """Compare two stored scans: new, still there and gone (HIST-6, HIST-8).
+
+    The two ids can be given in any order; the scan that started first is the
+    earlier one. Findings are matched by finding_match_key, which is built from
+    the route path, the problem type and the file (HIST-5), so a route that
+    changes from "missing login" to "missing role check" counts as one finding
+    gone and one new. A key is not unique within one scan
+    (PUT and DELETE on the same path share it), so matching counts: if the
+    earlier scan had a key twice and the later one once, one is still there
+    and one is gone.
+    """
+    if first_id == second_id:
+        raise ValueError("Choose two different scans to compare.")
+    scans = {scan["scan_id"]: scan for scan in list_scans(connection, project_path)}
+    for scan_id in (first_id, second_id):
+        if scan_id not in scans:
+            raise ScanNotFound("No stored scan " + str(scan_id) + " for this project.")
+        if scans[scan_id]["scan_status"] == "failed":
+            raise ValueError("A failed scan has no results to compare.")
+    # list_scans is newest first, so the id found later in its order is the earlier scan.
+    order = list(scans)
+    earlier, later = sorted((first_id, second_id), key=order.index, reverse=True)
+
+    new, still_there, gone = [], [], []
+    waiting = {}  # finding_match_key -> earlier findings not matched yet, in code order
+    for finding in stored_findings(connection, earlier):
+        waiting.setdefault(finding["finding_match_key"], []).append(finding)
+    for finding in stored_findings(connection, later):
+        matches = waiting.get(finding["finding_match_key"])
+        if matches:
+            matches.pop(0)
+            still_there.append(finding)  # shown with its place in the later scan
+        else:
+            new.append(finding)
+    for leftovers in waiting.values():
+        gone.extend(leftovers)
+    gone.sort(key=lambda finding: (finding["file_path"], finding["line_number"]))
+
+    return {
+        "earlier": scans[earlier],
+        "later": scans[later],
+        # HIST-8: code-only findings are Unconfirmed, full-scan ones may be
+        # confirmed, so comparing the two needs a warning.
+        "modes_differ": scans[earlier]["scan_mode"] != scans[later]["scan_mode"],
+        "new": new,
+        "still_there": still_there,
+        "gone": gone,
+    }
+
+
+def delete_scans(connection, project_path, scan_ids):
+    """Delete the given scans of this project, all in one go (HIST-9).
+
+    Every id must belong to this project, otherwise nothing is deleted.
+    Only call this after the developer confirmed it.
+    """
+    own = {scan["scan_id"] for scan in list_scans(connection, project_path)}
+    missing = [scan_id for scan_id in scan_ids if scan_id not in own]
+    if missing:
+        raise ScanNotFound("No stored scan " + str(missing[0]) + " for this project.")
+    with connection:
+        for scan_id in scan_ids:
+            connection.execute("DELETE FROM scan WHERE scan_id = ?", (scan_id,))
