@@ -278,3 +278,25 @@ def test_command_line_prints_json_and_exit_codes(project):
                              "999"], capture_output=True, text=True)
     assert failed.returncode == 1
     assert json.loads(failed.stdout)["error"]["kind"] == "not_found"
+
+
+def test_the_same_folder_spelled_differently_finds_its_scans(project, monkeypatch):
+    # On Windows VS Code saves "c:\...\app" while a terminal asks for "C:\...\app".
+    # Windows ignores case in paths; os.path.normcase knows that. Pretend to be
+    # Windows here by making normcase lower-case the path.
+    monkeypatch.setattr(history.os.path, "normcase", str.lower)
+    connection, notes = history.open_history(project)
+    result = scan(project)
+    result["scan"]["project_path"] = project.upper()  # the spelling at save time
+    scan_id = history.save_scan(connection, result, notes)
+    connection.close()
+
+    code, output = run("show", project, str(scan_id))
+    assert code == 0, output
+    _, listed = run("list", project)
+    assert [row["scan_id"] for row in listed["scans"]] == [scan_id]
+    # A second scan with the other spelling joins the same project row.
+    save(project)
+    connection = history.open_existing_history(project)
+    assert connection.execute("SELECT count(*) FROM project").fetchone()[0] == 1
+    connection.close()

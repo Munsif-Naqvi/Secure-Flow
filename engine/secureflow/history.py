@@ -301,15 +301,32 @@ def route_place(item):
 
 def project_id_for(connection, project_path, first_seen):
     """The project's row, created on its first scan."""
-    row = connection.execute(
-        "SELECT project_id FROM project WHERE root_path = ?", (project_path,)
-    ).fetchone()
-    if row:
-        return row[0]
+    ids = project_ids(connection, project_path)
+    if ids:
+        return ids[0]
     return connection.execute(
         "INSERT INTO project (name, root_path, created_at) VALUES (?, ?, ?)",
         (os.path.basename(project_path.rstrip("/\\")) or project_path, project_path, first_seen),
     ).lastrowid
+
+
+def project_ids(connection, project_path):
+    """The project rows stored for this folder, however its path was spelled.
+
+    The same folder can reach the engine spelled in different ways. On Windows
+    VS Code passes "c:\\Users\\..." (small drive letter) while a terminal gives
+    "C:\\Users\\...", and Windows paths ignore upper and lower case. So paths
+    are compared after os.path.normcase and normpath, which do nothing on
+    macOS and Linux, where case matters.
+    """
+    wanted = same_folder_key(project_path)
+    return [project_id for project_id, root_path
+            in connection.execute("SELECT project_id, root_path FROM project ORDER BY project_id")
+            if same_folder_key(root_path) == wanted]
+
+
+def same_folder_key(path):
+    return os.path.normcase(os.path.normpath(path))
 
 
 def log_lines(result, notes):
@@ -335,13 +352,13 @@ def level_for_note(note):
 
 def list_scans(connection, project_path):
     """The project's stored scans, newest first, as dicts (HIST-3)."""
+    ids = project_ids(connection, project_path)
     rows = connection.execute(
-        "SELECT scan.scan_id, scan_mode, scan_status, started_at, finished_at,"
-        " suspects_found, problems_confirmed"
-        " FROM scan JOIN project USING (project_id)"
-        " WHERE project.root_path = ?"
-        " ORDER BY started_at DESC, scan.scan_id DESC",
-        (project_path,),
+        "SELECT scan_id, scan_mode, scan_status, started_at, finished_at,"
+        " suspects_found, problems_confirmed FROM scan"
+        " WHERE project_id IN (" + ",".join("?" * len(ids)) + ")"
+        " ORDER BY started_at DESC, scan_id DESC",
+        ids,
     ).fetchall()
     names = ["scan_id", "scan_mode", "scan_status", "started_at", "finished_at",
              "suspects_found", "problems_confirmed"]
@@ -447,13 +464,12 @@ def stored_scan(connection, project_path, scan_id):
     """
     row = connection.execute(
         "SELECT scan_mode, scan_status, started_at, finished_at, suspects_found,"
-        " problems_confirmed FROM scan JOIN project USING (project_id)"
-        " WHERE scan.scan_id = ? AND project.root_path = ?",
-        (scan_id, project_path),
+        " problems_confirmed, project_id FROM scan WHERE scan_id = ?",
+        (scan_id,),
     ).fetchone()
-    if row is None:
+    if row is None or row[6] not in project_ids(connection, project_path):
         raise ScanNotFound("No stored scan " + str(scan_id) + " for this project.")
-    mode, status, started_at, finished_at, suspects, confirmed = row
+    mode, status, started_at, finished_at, suspects, confirmed, _ = row
 
     files_scanned, files_skipped, error_message = 0, [], None
     for step, message in connection.execute(

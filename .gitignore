@@ -8,4 +8,4 @@ __pycache__/
 .pytest_cache/
 
 # SecureFlow's own scan history, made when the extension scans a folder
-.secureflow/secureflow.db*
+**/.secureflow/secureflow.db*
