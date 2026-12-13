@@ -21,8 +21,9 @@ export function activate(context: vscode.ExtensionContext) {
 	statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
 	statusBar.command = 'secureflow.showResults';
 
-	resultsView = new ResultsView(() => lastScan);
-	historyView = new HistoryView(findEngine(context), log);
+	resultsView = new ResultsView(() => lastScan, (scanId) => historyView.markOpen(scanId));
+	historyView = new HistoryView(findEngine(context), log,
+		(projectPath, scanId, result) => resultsView.showStoredScan(projectPath, scanId, result));
 
 	context.subscriptions.push(
 		diagnostics,
