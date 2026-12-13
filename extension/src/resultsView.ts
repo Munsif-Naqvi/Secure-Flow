@@ -85,7 +85,7 @@ async function openAtLine(projectPath: string, finding: Finding) {
 
 // Text from the scanned project (paths, explanations) goes into the HTML,
 // so characters like < and & must be escaped or the page would break.
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
 	return text
 		.replace(/&/g, '&amp;')
 		.replace(/</g, '&lt;')
@@ -201,7 +201,7 @@ function cardHtml(result: ScanResult, finding: Finding, index: number): string {
 }
 
 // Colours come from the user's VS Code theme, so the panel matches light and dark themes.
-const STYLE = `
+export const STYLE = `
 	body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 8px 4px; }
 	h2 { font-size: 1.15em; margin: 4px 0; }
 	p { margin: 6px 0; line-height: 1.4; }

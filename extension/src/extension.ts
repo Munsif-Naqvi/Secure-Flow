@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { execFile } from 'child_process';
 import { ResultsView } from './resultsView';
+import { HistoryView } from './historyView';
+import { findEngine, runEngine } from './engine';
 import { LastScan, MARK_PUBLIC_COMMAND, MarkPublicActions, markPublic } from './markPublic';
 import { Finding, ScanResult } from './types';
 
@@ -9,6 +10,7 @@ let diagnostics: vscode.DiagnosticCollection;
 let log: vscode.OutputChannel;
 let statusBar: vscode.StatusBarItem;
 let resultsView: ResultsView;
+let historyView: HistoryView;
 let lastScan: LastScan | undefined; // what the last successful scan found
 
 export function activate(context: vscode.ExtensionContext) {
@@ -20,14 +22,18 @@ export function activate(context: vscode.ExtensionContext) {
 	statusBar.command = 'secureflow.showResults';
 
 	resultsView = new ResultsView(() => lastScan);
+	historyView = new HistoryView(findEngine(context), log);
 
 	context.subscriptions.push(
 		diagnostics,
 		log,
 		statusBar,
 		vscode.window.registerWebviewViewProvider(ResultsView.viewId, resultsView),
+		vscode.window.registerWebviewViewProvider(HistoryView.viewId, historyView),
 		vscode.commands.registerCommand('secureflow.scanProject', () => scanProject(context)),
 		vscode.commands.registerCommand('secureflow.showResults', () => resultsView.reveal()),
+		// SRS 4.12, HIST-1: the history of the open project, newest scan first.
+		vscode.commands.registerCommand('secureflow.showHistory', () => historyView.show()),
 		// "Mark this route as public": from the lightbulb on an underline, or the results view.
 		vscode.commands.registerCommand(MARK_PUBLIC_COMMAND, (finding: Finding) => markAndRescan(context, finding)),
 		vscode.languages.registerCodeActionsProvider(
@@ -59,14 +65,21 @@ async function scanProject(context: vscode.ExtensionContext) {
 	try {
 		const output = await vscode.window.withProgress(
 			{ location: vscode.ProgressLocation.Notification, title: `Scanning ${folder.name}` },
-			() => runEngine(engineMain, projectPath)
+			// --save-history also stores the scan in <folder>/.secureflow/secureflow.db
+			// (scan history, SRS 4.12). If it cannot be saved, the engine says why on
+			// stderr (shown in the output log) and the scan still works.
+			() => runEngine(engineMain, ['--save-history', projectPath], log)
 		);
-		result = JSON.parse(output);
+		if (output.exitCode !== 0) {
+			throw new Error(`The engine stopped with exit code ${output.exitCode}.`);
+		}
+		result = JSON.parse(output.stdout);
 		if (!result.schema_version || !Array.isArray(result.findings) || !result.summary) {
 			throw new Error('Engine output is missing schema_version, findings or summary.');
 		}
 	} catch (error) {
 		log.appendLine(`Scan failed: ${error}`);
+		historyView.refresh(); // failed scans are stored in the history too (HIST-2)
 		statusBar.text = '$(warning) SecureFlow: scan failed';
 		const choice = await vscode.window.showErrorMessage(
 			'SecureFlow could not read the scan result. Your files were not changed.',
@@ -87,6 +100,7 @@ async function scanProject(context: vscode.ExtensionContext) {
 	showFindings(projectPath, result.findings);
 	updateStatusBar(result.findings.length);
 	resultsView.showResults(projectPath, result);
+	historyView.refresh(); // the new scan is now the newest row of the history
 	await resultsView.reveal();
 }
 
@@ -103,50 +117,6 @@ async function markAndRescan(context: vscode.ExtensionContext, finding: Finding)
 			`Marked ${finding.url_path} as public. A wrong mark hides a real problem: delete the comment to undo it.`
 		);
 	}
-}
-
-// Where engine/main.py is.
-// - Development (F5) and tests: the engine in the repo, next to the extension folder:
-//   <repo>/extension (this extension) and <repo>/engine/main.py.
-//   So engine edits are picked up without repackaging.
-// - Installed from the .vsix: the copy packed inside the extension folder
-//   (copy-engine.js puts it there when packaging).
-function findEngine(context: vscode.ExtensionContext): string {
-	if (context.extensionMode !== vscode.ExtensionMode.Production) {
-		return path.join(context.extensionPath, '..', 'engine', 'main.py');
-	}
-	return path.join(context.extensionPath, 'engine', 'main.py');
-}
-
-// Runs `python engine/main.py --save-history <folder>` and returns what it printed.
-// --save-history also stores the scan in <folder>/.secureflow/secureflow.db
-// (scan history, SRS 4.12). If it cannot be saved, the engine says why on
-// stderr (shown in the output log) and the scan still works.
-// If `python` is not installed (common on macOS and Linux), tries `python3`.
-async function runEngine(engineMain: string, projectPath: string): Promise<string> {
-	try {
-		return await runCommand('python', [engineMain, '--save-history', projectPath]);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-			return await runCommand('python3', [engineMain, '--save-history', projectPath]);
-		}
-		throw error;
-	}
-}
-
-function runCommand(command: string, args: string[]): Promise<string> {
-	return new Promise((resolve, reject) => {
-		execFile(command, args, (error, stdout, stderr) => {
-			if (stderr) {
-				log.appendLine(stderr);
-			}
-			if (error) {
-				reject(error);
-			} else {
-				resolve(stdout);
-			}
-		});
-	});
 }
 
 // Turns each finding into an underline (a "diagnostic") on its file and line.

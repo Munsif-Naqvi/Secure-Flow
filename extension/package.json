@@ -25,6 +25,10 @@
       {
         "command": "secureflow.showResults",
         "title": "SecureFlow: Show Results"
+      },
+      {
+        "command": "secureflow.showHistory",
+        "title": "SecureFlow: Show Scan History"
       }
     ],
     "viewsContainers": {
@@ -42,6 +46,11 @@
           "type": "webview",
           "id": "secureflow.results",
           "name": "Results"
+        },
+        {
+          "type": "webview",
+          "id": "secureflow.history",
+          "name": "History"
         }
       ]
     }

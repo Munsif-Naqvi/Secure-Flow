@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as vscode from 'vscode';
+import { formatDate } from '../historyView';
 
 suite('SecureFlow: Scan Project', () => {
 	test('underlines the unprotected routes of the tiny app', async () => {
@@ -25,6 +26,18 @@ suite('SecureFlow: Scan Project', () => {
 
 	test('Show Results opens the results view without an error', async () => {
 		await vscode.commands.executeCommand('secureflow.showResults');
+	});
+
+	test('every scan is stored, and Show Scan History opens the history without an error', async () => {
+		await vscode.commands.executeCommand('secureflow.scanProject');
+		const folder = vscode.workspace.workspaceFolders![0].uri;
+		assert.ok(fs.existsSync(vscode.Uri.joinPath(folder, '.secureflow', 'secureflow.db').fsPath));
+		await vscode.commands.executeCommand('secureflow.showHistory');
+	});
+
+	test('history dates are shown in a readable form, and odd text is kept as it is', () => {
+		assert.match(formatDate('2026-12-13T04:31:38+00:00'), /2026/);
+		assert.strictEqual(formatDate('not a date'), 'not a date');
 	});
 
 	test('"Mark this route as public" adds the comment and the route leaves the list', async () => {

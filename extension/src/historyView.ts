@@ -1,0 +1,246 @@
+import * as vscode from 'vscode';
+import { runEngine } from './engine';
+import { escapeHtml, STYLE } from './resultsView';
+import { HistoryError, HistoryList, StoredScan } from './types';
+
+// The "History" list in the SecureFlow side panel (SRS 4.12, HIST-1 and HIST-3).
+//
+// The history lives in <project>/.secureflow/secureflow.db. The extension
+// never opens that file itself: it runs `python engine/main.py --history list
+// <folder>` and reads the JSON it prints, the same way it runs a scan. So
+// the history always belongs to the folder that is open in VS Code.
+
+// What the history list is showing right now.
+export type HistoryState =
+	| { kind: 'noFolder' }
+	| { kind: 'loading' }
+	| { kind: 'list'; list: HistoryList }
+	| { kind: 'error'; errorKind: string; message: string };
+
+export class HistoryView implements vscode.WebviewViewProvider {
+	public static readonly viewId = 'secureflow.history';
+
+	private view?: vscode.WebviewView;
+	private state: HistoryState = { kind: 'loading' };
+	// Each load gets a number; only the newest load may change the list, so a
+	// slow, older load can never overwrite a newer one.
+	private loadNumber = 0;
+
+	constructor(private readonly engineMain: string, private readonly log: vscode.OutputChannel) {}
+
+	public resolveWebviewView(webviewView: vscode.WebviewView) {
+		this.view = webviewView;
+		webviewView.webview.options = { enableScripts: true };
+		webviewView.webview.onDidReceiveMessage((message) => this.onMessage(message));
+		// The list is read when the view is first opened, not when VS Code starts.
+		this.refresh();
+	}
+
+	// "SecureFlow: Show Scan History": bring the list into view and read it again.
+	public async show() {
+		await vscode.commands.executeCommand(`${HistoryView.viewId}.focus`);
+		await this.refresh();
+	}
+
+	// Reads the list again. Called after every scan. Does nothing until the
+	// view has been opened once (resolveWebviewView then reads it).
+	public async refresh() {
+		if (!this.view) {
+			return;
+		}
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		if (!folder) {
+			this.setState({ kind: 'noFolder' });
+			return;
+		}
+		const thisLoad = ++this.loadNumber;
+		this.setState({ kind: 'loading' });
+		const next = await this.readList(folder.uri.fsPath);
+		if (thisLoad === this.loadNumber) {
+			this.setState(next);
+		}
+	}
+
+	private async readList(projectPath: string): Promise<HistoryState> {
+		try {
+			const output = await this.history<HistoryList>(['list', projectPath]);
+			if ('error' in output) {
+				return { kind: 'error', errorKind: output.error.kind, message: output.error.message };
+			}
+			return { kind: 'list', list: output };
+		} catch (error) {
+			this.log.appendLine(`Scan history could not be read: ${error}`);
+			return { kind: 'error', errorKind: 'engine', message: 'SecureFlow could not run its engine. See the SecureFlow output log.' };
+		}
+	}
+
+	// Runs one `--history` command and returns its JSON (a result or an error).
+	// T is the shape the command prints when it works.
+	private async history<T>(args: string[]): Promise<T | HistoryError> {
+		const run = await runEngine(this.engineMain, ['--history', ...args], this.log);
+		return JSON.parse(run.stdout);
+	}
+
+	private async onMessage(message: { type: string }) {
+		if (message.type === 'refresh') {
+			await this.refresh();
+		} else if (message.type === 'scan') {
+			await vscode.commands.executeCommand('secureflow.scanProject');
+		} else if (message.type === 'newHistory') {
+			await this.startNewHistory();
+		}
+	}
+
+	// The "Start a new history" button, shown only when the file is damaged.
+	// The engine renames the old file (secureflow.db.damaged) and never deletes it (HIST-11).
+	private async startNewHistory() {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		if (!folder) {
+			return;
+		}
+		const choice = await vscode.window.showWarningMessage(
+			'Start a new scan history?',
+			{ modal: true, detail: 'The damaged file is renamed to secureflow.db.damaged and kept, so nothing is deleted. The new history starts empty.' },
+			'Start a new history'
+		);
+		if (choice !== 'Start a new history') {
+			return;
+		}
+		try {
+			const output = await this.history<{ renamed_to: string | null }>(['new', folder.uri.fsPath]);
+			if ('error' in output) {
+				vscode.window.showErrorMessage(output.error.message);
+			} else if (output.renamed_to) {
+				vscode.window.showInformationMessage(`Started a new scan history. The old file was kept as ${output.renamed_to}.`);
+			}
+		} catch (error) {
+			this.log.appendLine(`Could not start a new history: ${error}`);
+			vscode.window.showErrorMessage('SecureFlow could not start a new history. See the SecureFlow output log.');
+		}
+		await this.refresh();
+	}
+
+	private setState(state: HistoryState) {
+		this.state = state;
+		if (this.view) {
+			this.view.webview.html = pageHtml(this.state);
+		}
+	}
+}
+
+export function pageHtml(state: HistoryState): string {
+	let body: string;
+	if (state.kind === 'noFolder') {
+		body = `<p class="muted">Open a Flask project folder to see its scan history.</p>`;
+	} else if (state.kind === 'loading') {
+		body = `<p class="muted">Reading the scan history…</p>`;
+	} else if (state.kind === 'error') {
+		body = errorHtml(state.errorKind, state.message);
+	} else if (state.list.scans.length === 0) {
+		body = `
+			<p class="muted">No scans stored for this project yet. Every scan is saved here, so you can look back at it later.</p>
+			<button class="primary" data-action="scan">Scan Project</button>`;
+	} else {
+		body = listHtml(state.list);
+	}
+
+	// A random "nonce" lets only our own script run on the page (a VS Code security rule).
+	const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+	return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>${STYLE}${HISTORY_STYLE}</style>
+</head>
+<body>
+${body}
+<script nonce="${nonce}">${SCRIPT}</script>
+</body>
+</html>`;
+}
+
+// SRS 4.12 exception flow: "Scan history could not be opened." with "Try again",
+// and "Start a new history" when the file is damaged. A locked file, or one
+// from a newer SecureFlow, is not damaged, so it is never offered for renaming.
+function errorHtml(errorKind: string, message: string): string {
+	const newHistory = errorKind === 'damaged'
+		? `<button class="secondary" data-action="newHistory">Start a new history</button>`
+		: '';
+	return `
+		<h2>Scan history could not be opened.</h2>
+		<p class="muted">${escapeHtml(message.replace(/^Scan history could not be opened: /, ''))}</p>
+		<div class="actions">
+			<button class="primary" data-action="refresh">Try again</button>
+			${newHistory}
+		</div>`;
+}
+
+// HIST-3: newest first, with date, mode, status and counts.
+function listHtml(list: HistoryList): string {
+	const count = list.scans.length;
+	const rows = list.scans.map((scan, position) => rowHtml(scan, position === 0)).join('');
+	return `
+		<div class="top">
+			<span class="muted">${count} ${count === 1 ? 'scan' : 'scans'} stored, newest first</span>
+			<button class="link" data-action="refresh" title="Read the history again">Refresh</button>
+		</div>
+		${rows}`;
+}
+
+const MODE_LABEL: Record<string, string> = { code_only: 'Code only', full: 'Full scan' };
+const STATUS_LABEL: Record<string, string> = { completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed' };
+
+function rowHtml(scan: StoredScan, newest: boolean): string {
+	const statusClass = scan.scan_status === 'completed' ? 'unconfirmed' : 'medium';
+	// A failed or cancelled scan has no complete results, so its counts mean nothing.
+	const counts = scan.scan_status === 'completed'
+		? `${scan.suspects_found} ${scan.suspects_found === 1 ? 'suspect' : 'suspects'} · ${scan.problems_confirmed} confirmed`
+		: 'No results';
+	return `
+		<div class="card scan">
+			<div class="row">
+				<b>${escapeHtml(formatDate(scan.started_at))}</b>
+				${newest ? '<span class="badge latest">Latest</span>' : ''}
+			</div>
+			<div class="row">
+				<span class="badge ${statusClass}">${escapeHtml(STATUS_LABEL[scan.scan_status] ?? scan.scan_status)}</span>
+				<span class="muted">${escapeHtml(MODE_LABEL[scan.scan_mode] ?? scan.scan_mode)}</span>
+			</div>
+			<div class="muted">${counts}</div>
+		</div>`;
+}
+
+// "13 Dec 2026, 10:41", in the developer's own time zone. The engine stores UTC.
+export function formatDate(isoText: string): string {
+	const date = new Date(isoText);
+	if (isNaN(date.getTime())) {
+		return isoText;
+	}
+	return date.toLocaleString(undefined, {
+		day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+	});
+}
+
+const HISTORY_STYLE = `
+	.top { display: flex; justify-content: space-between; align-items: center; margin: 0 2px 8px; }
+	.scan .row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+	.badge.latest { color: var(--vscode-textLink-foreground); }
+	.actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+	.actions button.secondary { margin-top: 0; }
+	button.link { border: none; background: none; padding: 0; cursor: pointer; font: inherit;
+		color: var(--vscode-textLink-foreground); }
+	button.link:hover { text-decoration: underline; }
+`;
+
+// Runs inside the panel: each button sends its data-action to the extension.
+const SCRIPT = `
+	const vscode = acquireVsCodeApi();
+	document.addEventListener('click', (event) => {
+		const button = event.target.closest('[data-action]');
+		if (button) {
+			vscode.postMessage({ type: button.dataset.action });
+		}
+	});
+`;
