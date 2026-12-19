@@ -57,7 +57,7 @@ CREATE TABLE finding (
   scan_id INTEGER NOT NULL REFERENCES scan(scan_id) ON DELETE CASCADE,
   route_id INTEGER NOT NULL REFERENCES route(route_id) ON DELETE CASCADE,
   finding_match_key TEXT NOT NULL,
-  problem_class TEXT NOT NULL CHECK (problem_class IN ('access_control','unsafe_input')),
+  problem_class TEXT NOT NULL CHECK (problem_class IN ('access_control','unsafe_input','exposed_secret')),
   problem_type TEXT NOT NULL,
   severity TEXT NOT NULL CHECK (severity IN ('High','Medium','Low')),
   finding_status TEXT NOT NULL CHECK (finding_status IN ('suspect','unconfirmed','confirmed','discarded','unclear','fixed')),

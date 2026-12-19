@@ -42,6 +42,8 @@ from secureflow.role_check import missing_role_findings
 from secureflow.rules import missing_login_findings
 from secureflow.sql_injection import sql_injection_findings
 from secureflow.command_injection import command_injection_findings
+from secureflow.path_traversal import path_traversal_findings
+from secureflow.template_injection import template_injection_findings
 
 # Folders that never contain the developer's own app code.
 SKIPPED_FOLDERS = {".git", ".venv", "venv", "env", "__pycache__", "node_modules", ".secureflow"}
@@ -91,6 +93,8 @@ def scan(project_path):
     findings += sql_injection_findings(routes)
     # Keep the list in code order (file, then line), whatever rule found each one.
     findings += command_injection_findings(routes)
+    findings += path_traversal_findings(routes)
+    findings += template_injection_findings(routes)
     findings.sort(key=lambda finding: (finding["file_path"], finding["line_number"]))
 
     return {

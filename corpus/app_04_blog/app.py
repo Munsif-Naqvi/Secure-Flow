@@ -168,6 +168,25 @@ def list_users():
     users_html = "".join([f"<li>#{u['id']} {u['username']} ({u['password']})</li>" for u in users])
     return f"<h3>All Users</h3><ul>{users_html}</ul>"
 
+# -------------------------------------------------------------
+# VULNERABLE ROUTE (unsafe input): the visitor's value is joined into SQL text.
+@app.route('/search')
+@login_required
+def search():
+    q = request.args.get('q', '')
+    db = get_db()
+    rows = db.execute("SELECT * FROM posts WHERE title = '" + q + "'").fetchall()
+    return str(len(rows))
+
+
+# SAFE ROUTE: the value is passed separately with ?.
+@app.route('/search-safe')
+@login_required
+def search_safe():
+    q = request.args.get('q', '')
+    db = get_db()
+    rows = db.execute("SELECT * FROM posts WHERE title = ? AND author_id = ?", (q, session['user_id'])).fetchall()
+    return str(len(rows))
 
 if __name__ == '__main__':
     init_db()

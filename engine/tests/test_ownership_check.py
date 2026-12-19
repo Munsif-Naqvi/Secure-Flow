@@ -68,7 +68,11 @@ def test_output_is_valid():
 def test_corpus_idor_route_is_found():
     from test_corpus import CORPUS
     findings = run_engine(CORPUS / "app_03_idor")["findings"]
-    assert [(f["url_path"], f["problem_type"]) for f in findings] == [("/user/profile", "missing_ownership_check")]
+    # /download is the path_traversal example added to the corpus; only /user/profile is an ownership problem.
+    assert [(f["url_path"], f["problem_type"]) for f in findings] == [
+        ("/user/profile", "missing_ownership_check"),
+        ("/download", "path_traversal"),
+    ]
     # app 5 has the same kind of route with an ownership check: not flagged.
     safe = run_engine(CORPUS / "app_05_safe_control")["findings"]
     assert safe == []

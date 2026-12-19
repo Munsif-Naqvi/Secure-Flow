@@ -109,6 +109,12 @@ export const PROBLEM_TYPES: Record<string, { group: string; title: string }> = {
 	missing_login: { group: 'Missing login checks', title: 'No login check found' },
 	missing_role_check: { group: 'Missing role checks', title: 'Logged in, but no admin or role check found' },
 	missing_ownership_check: { group: 'Missing ownership checks', title: 'Logged in, but no check that the record belongs to the visitor' },
+	sql_injection: { group: 'SQL injection', title: 'Visitor value joined into an SQL query' },
+	command_injection: { group: 'Command injection', title: 'Visitor value used in a system command' },
+	path_traversal: { group: 'Path traversal', title: 'Visitor value used as a file path' },
+	template_injection: { group: 'Template injection', title: 'Visitor value used as a template' },
+	hardcoded_secret: { group: 'Secrets written in the code', title: 'A secret value is written in the code' },
+	env_file_not_ignored: { group: 'Secret files not ignored by git', title: 'A .env file that .gitignore does not list' },
 };
 
 // Opens the finding's file with the cursor on its line.
@@ -242,10 +248,15 @@ function resultsHtml(result: ScanResult, canMarkHere: boolean): string {
 
 function cardHtml(result: ScanResult, finding: Finding, index: number, canMarkHere: boolean): string {
 	// Findings do not carry HTTP methods, so take them from the matching route.
-	const route = result.routes.find(
-		(r) => r.file_path === finding.file_path && r.line_number === finding.line_number
-	);
+	// A finding with an empty url_path (exposed secrets) belongs to no route.
+	const hasRoute = finding.url_path !== '';
+	const route = hasRoute
+		? result.routes.find((r) => r.file_path === finding.file_path && r.line_number === finding.line_number)
+		: undefined;
 	const methods = route ? route.http_methods.join(', ') + ' ' : '';
+	// With no route, the headline is the file and the second line gives only the line number.
+	const headline = hasRoute ? methods + finding.url_path : finding.file_path;
+	const location = hasRoute ? `${finding.file_path}, line ${finding.line_number}` : `line ${finding.line_number}`;
 	const severityClass = finding.severity === 'High' ? 'high' : 'medium';
 	// "Mark as public" adds "# secureflow: public" above the route (see markPublic.ts).
 	// It sits outside the collapsible details, so it is visible on every
@@ -264,9 +275,9 @@ function cardHtml(result: ScanResult, finding: Finding, index: number, canMarkHe
 		<div class="card finding" role="button" tabindex="0" data-index="${index}" title="Open ${escapeHtml(finding.file_path)}, line ${finding.line_number}">
 			<div class="row">
 				<span class="badge ${severityClass}">${escapeHtml(finding.severity)}</span>
-				<code>${escapeHtml(methods + finding.url_path)}</code>
+				<code>${escapeHtml(headline)}</code>
 			</div>
-			<div class="muted">${escapeHtml(finding.file_path)}, line ${finding.line_number} · ${PROBLEM_TYPES[finding.problem_type]?.title ?? 'Possible problem'}</div>
+			<div class="muted">${escapeHtml(location)} · ${PROBLEM_TYPES[finding.problem_type]?.title ?? 'Possible problem'}</div>
 			${markButton}
 			<div class="details">
 				<span class="badge unconfirmed">Unconfirmed</span>

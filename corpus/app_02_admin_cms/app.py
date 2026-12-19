@@ -146,6 +146,20 @@ def admin_dashboard():
         <ul>{secrets_html}</ul>
     '''
 
+# VULNERABLE ROUTE (unsafe input): the visitor's value is used as the template itself.
+@app.route('/greet')
+@login_required
+def greet():
+    name = request.args.get('name', '')
+    return render_template_string("<h3>Hello " + name + "</h3>")
+
+
+# SAFE ROUTE: fixed template text, the value is passed in as a variable.
+@app.route('/greet-safe')
+@login_required
+def greet_safe():
+    name = request.args.get('name', '')
+    return render_template_string("<h3>Hello {{ name }}</h3>", name=name)
 
 if __name__ == '__main__':
     init_db()

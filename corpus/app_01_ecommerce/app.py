@@ -1,3 +1,5 @@
+import os
+import subprocess
 import sqlite3
 from flask import Flask, render_template_string, request, session, redirect, url_for, g
 
@@ -215,6 +217,23 @@ def export_orders():
     rows = db.execute('SELECT id, user_id, item_name, amount, status FROM orders').fetchall()
     lines = ["id,user_id,item,amount,status"] + [f"{r['id']},{r['user_id']},{r['item_name']},{r['amount']},{r['status']}" for r in rows]
     return "\n".join(lines), 200, {"Content-Type": "text/csv"}
+
+# VULNERABLE ROUTE (unsafe input): the visitor's value is put into a shell command.
+@app.route('/ping')
+@login_required
+def ping():
+    host = request.args.get('host', '')
+    os.system("ping -c 1 " + host)
+    return "done"
+
+
+# SAFE ROUTE: a list with no shell=True, so the value is not run as a command.
+@app.route('/ping-safe')
+@login_required
+def ping_safe():
+    host = request.args.get('host', '')
+    subprocess.run(["ping", "-c", "1", host])
+    return "done"
 
 if __name__ == '__main__':
     init_db()

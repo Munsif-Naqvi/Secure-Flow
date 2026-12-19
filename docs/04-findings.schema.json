@@ -52,14 +52,14 @@
         "additionalProperties": false,
         "properties": {
           "finding_match_key": { "type": "string" },
-          "problem_class": { "type": "string", "enum": ["access_control", "unsafe_input"] },
-          "problem_type": { "type": "string", "enum": ["missing_login", "missing_role_check", "missing_ownership_check", "sql_injection", "command_injection", "path_traversal", "template_injection"] },
+          "problem_class": { "type": "string", "enum": ["access_control", "unsafe_input", "exposed_secret"] },
+          "problem_type": { "type": "string", "enum": ["missing_login", "missing_role_check", "missing_ownership_check", "sql_injection", "command_injection", "path_traversal", "template_injection", "hardcoded_secret", "env_file_not_ignored"] },
           "severity": { "type": "string", "enum": ["High", "Medium", "Low"] },
           "finding_status": { "type": "string", "enum": ["unconfirmed", "confirmed", "discarded", "unclear", "fixed"], "description": "The midterm engine only produces unconfirmed" },
-          "url_path": { "type": "string" },
-          "file_path": { "type": "string" },
-          "line_number": { "type": "integer", "minimum": 1 },
-          "explanation": { "type": "string" }
+          "url_path": { "type": "string", "description": "The route the finding belongs to. Empty string for exposed_secret findings, which are not tied to a route" },
+          "file_path": { "type": "string", "description": "Relative to project_path, forward slashes. For env_file_not_ignored this is the .env file itself" },
+          "line_number": { "type": "integer", "minimum": 1, "description": "For env_file_not_ignored (a whole file) the engine uses 1" },
+          "explanation": { "type": "string", "description": "Plain words. For exposed_secret findings it never contains the secret value" }
         }
       }
     },
