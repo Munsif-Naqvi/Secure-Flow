@@ -3,7 +3,8 @@
   "should_flag": [
     { "url_path": "/post/delete/<int:post_id>", "http_methods": ["GET", "POST"], "problem_type": "missing_login" },
     { "url_path": "/users", "http_methods": ["GET"], "problem_type": "missing_login" },
-    { "url_path": "/search", "problem_type": "sql_injection" }
+    { "url_path": "/search", "problem_type": "sql_injection" },
+    { "url_path": "", "problem_type": "hardcoded_secret" }
   ],
   "should_not_flag": [
     { "url_path": "/", "reason": "public home page" },

@@ -23,6 +23,8 @@ CHECKED_PROBLEM_TYPES = (
     "command_injection",
     "path_traversal",
     "template_injection",
+    "hardcoded_secret",
+    "env_file_not_ignored",
 )
 APPS = sorted(folder for folder in CORPUS.iterdir() if (folder / "ground_truth.json").is_file())
 

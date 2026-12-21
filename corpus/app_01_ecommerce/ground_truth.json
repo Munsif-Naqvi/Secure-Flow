@@ -4,7 +4,9 @@
     { "url_path": "/checkout", "http_methods": ["GET", "POST"], "problem_type": "missing_login" },
     { "url_path": "/orders", "http_methods": ["GET"], "problem_type": "missing_login" },
     { "url_path": "/orders/export", "http_methods": ["GET"], "problem_type": "missing_login" },
-    { "url_path": "/ping", "problem_type": "command_injection" }
+    { "url_path": "/ping", "problem_type": "command_injection" },
+    { "url_path": "", "problem_type": "hardcoded_secret" },
+    { "url_path": "", "problem_type": "env_file_not_ignored" }
   ],
   "should_not_flag": [
     { "url_path": "/", "reason": "public home page" },

@@ -1,0 +1,3 @@
+# The first line ignores every .env file, the second one takes .env back out.
+.env*
+!.env

@@ -1,6 +1,8 @@
 {
   "app": "app_05_safe_control",
-  "should_flag": [],
+  "should_flag": [
+    { "url_path": "", "problem_type": "hardcoded_secret" }
+  ],
   "should_not_flag": [
     { "url_path": "/", "reason": "public home page" },
     { "url_path": "/public/info", "reason": "public by design (comment in the app)" },

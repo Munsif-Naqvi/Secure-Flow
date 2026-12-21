@@ -44,6 +44,8 @@ from secureflow.sql_injection import sql_injection_findings
 from secureflow.command_injection import command_injection_findings
 from secureflow.path_traversal import path_traversal_findings
 from secureflow.template_injection import template_injection_findings
+from secureflow.secrets import hardcoded_secret_findings
+from secureflow.env_file import env_file_findings
 
 # Folders that never contain the developer's own app code.
 SKIPPED_FOLDERS = {".git", ".venv", "venv", "env", "__pycache__", "node_modules", ".secureflow"}
@@ -89,12 +91,17 @@ def scan(project_path):
     # Logged-in routes that open a user's record by a visitor-chosen value,
     # with no check that the record belongs to the visitor (rules part 10).
     findings += missing_ownership_findings(routes, files, project_path)
-        # Visitor values joined into SQL text (unsafe input, rules part 5).
+    # Visitor values used unsafely (unsafe input, rules part 5): SQL text, shell
+    # commands, file paths and templates.
     findings += sql_injection_findings(routes)
-    # Keep the list in code order (file, then line), whatever rule found each one.
     findings += command_injection_findings(routes)
     findings += path_traversal_findings(routes)
     findings += template_injection_findings(routes)
+    # Exposed secrets (rules part 6). They belong to no route: a fixed secret
+    # written in the code, and a .env file that .gitignore does not cover.
+    findings += hardcoded_secret_findings(files)
+    findings += env_file_findings(project_path)
+    # Keep the list in code order (file, then line), whatever rule found each one.
     findings.sort(key=lambda finding: (finding["file_path"], finding["line_number"]))
 
     return {

@@ -2,7 +2,8 @@
   "app": "app_03_idor",
   "should_flag": [
     { "url_path": "/user/profile", "http_methods": ["GET"], "problem_type": "missing_ownership_check" },
-    { "url_path": "/download", "problem_type": "path_traversal" }
+    { "url_path": "/download", "problem_type": "path_traversal" },
+    { "url_path": "", "problem_type": "hardcoded_secret" }
   ],
   "should_not_flag": [
     { "url_path": "/", "reason": "public home page" },
