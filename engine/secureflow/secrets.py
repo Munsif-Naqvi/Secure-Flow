@@ -1,4 +1,4 @@
-"""The hardcoded_secret rule (docs/12-handover-fyp1-final.md, section 6.1).
+"""The hardcoded_secret rule (docs/03-detection-rules.md part 11a; walkthrough docs/18-hardcoded-secret.md).
 
 A hardcoded secret is a password, key or token written straight into the code
 as a fixed string. Anyone who can read the code, including everyone who can see

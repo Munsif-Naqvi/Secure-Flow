@@ -97,7 +97,7 @@ def scan(project_path):
     findings += command_injection_findings(routes)
     findings += path_traversal_findings(routes)
     findings += template_injection_findings(routes)
-    # Exposed secrets (rules part 6). They belong to no route: a fixed secret
+    # Exposed secrets (rules part 11). They belong to no route: a fixed secret
     # written in the code, and a .env file that .gitignore does not cover.
     findings += hardcoded_secret_findings(files)
     findings += env_file_findings(project_path)

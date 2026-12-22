@@ -13,6 +13,15 @@ The five apps were written by Maheen Arshad for this project, in
 - `app_01_ecommerce`: `GET /orders/export`, with no login check, downloads every order as CSV. It is listed under `should_flag` and tests the privileged-word signal (severity High).
 - `app_04_blog`: `GET /users`, with no login check, lists every account from the users table. It is listed under `should_flag`.
 
+**Additions for the FYP-1 final (by Maheen).** These were written for the unsafe input and exposed secrets rules. Each route has a comment in its app, and an entry in `ground_truth.json`:
+- `app_04_blog`: `GET /search` (SQL injection) and its safe twin `/search-safe`.
+- `app_01_ecommerce`: `GET /ping` (command injection) and `/ping-safe`.
+- `app_03_idor`: `GET /download` (path traversal) and `/download-safe`.
+- `app_02_admin_cms`: `GET /greet` (template injection) and `/greet-safe`.
+- Every app writes `app.secret_key` as a fixed string, so every `ground_truth.json` has a `hardcoded_secret` entry with `url_path` `""`. `app_05_safe_control` therefore has 1 real problem: it is a safe control for the access rules, not for secrets.
+- `app_01_ecommerce/.env` (fake values, no `.gitignore` in the app) is the `env_file_not_ignored` example.
+- Entries for the four injection types have no `http_methods`, because their findings sit on the line of the risky call (`docs/03-detection-rules.md`, part 5).
+
 | Folder | Original | What it tests |
 |---|---|---|
 | `app_01_ecommerce` | App 1 | Checkout and order history with no login check |

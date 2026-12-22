@@ -1,4 +1,4 @@
-"""The env_file_not_ignored rule (docs/12-handover-fyp1-final.md, section 6.2).
+"""The env_file_not_ignored rule (docs/03-detection-rules.md part 11b; walkthrough docs/19-env-file-not-ignored.md).
 
 A `.env` file usually holds passwords and keys. If `.gitignore` does not list
 it, it can end up on GitHub with the rest of the code.

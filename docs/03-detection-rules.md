@@ -56,8 +56,42 @@ Flag every unprotected route except the **public allowlist**. A route is public 
 - It cannot yet tell whether a route *should* be public, beyond the allowlist and the strict public content rule (part 6).
 - This is why every result is Unconfirmed in FYP-1.
 
-## 5. Stretch rule: SQL injection (`sql_injection`)
-Flag a call to `.execute(...)`, `.executemany(...)` or `text(...)` whose first argument is an f-string, a `%` formatting, a `.format()` call or a `+` concatenation that includes a value coming from `request.args`, `request.form`, `request.json`, `request.values`, `request.get_json()` or a route parameter, either directly or through a local variable assigned from one of these in the same function. Severity High. Not flagged: queries with `?` or `%s` placeholders and a separate parameter tuple.
+## 5. The unsafe input rules (`sql_injection`, `command_injection`, `path_traversal`, `template_injection`)
+These four rules ask one question: does a value the visitor chooses reach a risky place without being cleaned first? They share one tracker (`engine/secureflow/taint.py`, part 5a) and differ only in the risky place (the **sink**) and in what counts as cleaning (the **sanitizers**). Each finding is `problem_class: "unsafe_input"`, severity High (the visitor controls what runs), status `unconfirmed`. The finding sits on the line of the risky call, not on the route's line. Step-by-step walkthroughs: `docs/14-sql-injection.md`, `docs/15-command-injection.md`, `docs/16-path-traversal.md`, `docs/17-template-injection.md`.
+
+### 5a. Shared taint tracking (`taint.py`)
+The tracker reads **one route handler at a time**, in code order. It never runs the code.
+
+1. **Source** (a value the visitor chooses): `request.args`, `request.form`, `request.values`, `request.get_json()` / `request.json`, `request.files`, `request.headers`, `request.cookies`, and a URL variable that the handler takes as an argument (`/store/<name>`). A URL variable with the converter `int`, `float` or `uuid` is not a source, because Flask only lets digits or a UUID through.
+2. **Spread.** A variable assigned from a tainted value (`=`, an annotated assignment, `+=`) is tainted. Anything built from a tainted part stays tainted: `+`, `%`, f-strings, `.format()`, lists, `os.path.join(...)`, and string methods such as `.strip()` or `.lower()`, which do **not** clean a value. `data.get("k")` and `data["k"]` of a tainted container are tainted, and the key names the value in the explanation.
+3. **Set again.** A variable set again to a clean value directly in the function body is clean from that line on. Inside an `if`, `for` or `try` the tracker cannot be sure the line runs, so the variable stays tainted.
+4. **Sanitizer.** A call to one of the rule's sanitizer functions makes the whole expression clean. Each rule has its own short list.
+5. **Sink.** The call the rule watches. Only the argument that matters is looked at (for SQL, the query text, not the parameters). The first sink that gets a tainted argument ends the search: **one finding per route**.
+
+Limits that apply to all four rules: only the route handler itself is read, so a value passed to a helper function that reaches the sink there is not followed; values that come from the database, from `session` or from a global are not sources; only calls written in the ways listed below are sinks.
+
+### 5b. SQL injection (`sql_injection`)
+- **Sink:** the first argument (the SQL text) of `.execute(...)` or `.executemany(...)`.
+- **Sanitizers:** `int(...)` and `float(...)` (they turn the value into a number).
+- **Not flagged:** a visitor value that is only in the parameters (`execute("... WHERE n = ?", (n,))`), and a value cleaned with `int()`.
+- **Not looked at:** `text(...)` and ORM queries (SQLAlchemy), `executescript(...)`. An earlier version of this part named `text(...)` as a sink; the code never did, so it is a known limit.
+
+### 5c. Command injection (`command_injection`)
+- **Sink:** the first argument of `os.system(...)` and `os.popen(...)` (they always use a shell), and of `subprocess.run`, `.Popen`, `.call`, `.check_call`, `.check_output` **only when `shell=True` is written**.
+- **Sanitizers:** `shlex.quote(...)`, `quote(...)`, `int(...)`, `float(...)`.
+- **Not flagged:** a list without `shell=True` (`subprocess.run(["ping", "-c", "1", host])`), `shell=False`, or `shell` set to anything other than the constant `True`.
+
+### 5d. Path traversal (`path_traversal`)
+- **Sink:** the first argument of `open(...)`, `io.open(...)`, `send_file(...)`, `os.remove(...)`, `os.unlink(...)`, `os.rmdir(...)` and `shutil.rmtree(...)`, and the second argument (the filename) of `send_from_directory(...)`.
+- **Sanitizers:** `secure_filename(...)`, `os.path.basename(...)` / `basename(...)`, `safe_join(...)`, `int(...)`, `float(...)`.
+- **Not flagged:** a value cleaned with one of these before it is joined into the path. `os.path.join(...)` is not a sanitizer: it passes the taint on.
+
+### 5e. Template injection (`template_injection`)
+- **Sink:** the first argument (the template **source**) of `render_template_string(...)`, `Template(...)` / `jinja2.Template(...)`, and `.from_string(...)`.
+- **Sanitizers:** `int(...)` and `float(...)` (a number cannot contain `{{ }}` or `{% %}`).
+- **Not flagged:** the visitor value passed as a keyword variable (`render_template_string("Hello {{ name }}", name=name)`) or a template file (`render_template("page.html", name=name)`): Jinja2 treats those as data.
+
+All four are code-only, so every finding is `unconfirmed`. FYP-2 confirms them live.
 
 ## 6. Public content (`public_content:static_response`)
 Some routes have no login check because they need none: they give the same harmless text to everyone. This rule recognises them by what the handler **does**, not by the route's name, so it works for apps with hundreds of routes. It is strict on purpose: a page that is the same for everyone is not proof that it is public (an open admin page is also the same for everyone), so when unsure, the route is still flagged.
@@ -172,5 +206,45 @@ A plain walkthrough of this part is in `docs/11-missing-ownership-check.md`.
 - The users table is always treated as private. A page meant to show other users' public profiles (`/user/<name>`) is flagged; the developer decides.
 - Like every code-only result, these findings are Unconfirmed. FYP-2 confirms them by logging in as User A and asking for User B's record (`docs/08-verification-design.md`).
 
-## Later rules (FYP-1 final, in progress)
-SQL injection, command injection, path traversal and template injection (taint tracking), and the exposed secrets rules. The proposed design is in `docs/12-handover-fyp1-final.md`; each rule moves into this file as its own part when it is built.
+## 11. Exposed secrets (`hardcoded_secret`, `env_file_not_ignored`)
+A secret is a password, key or token. Anyone who can read the code, including everyone who can see the repository on GitHub, can read a secret that is written there. These two rules use a new problem class, `exposed_secret`. Their findings belong to **no route**: `url_path` is the empty string `""`. They use the `files` and the project folder, not the routes.
+
+**The value is never put in the result.** A finding names the setting and the line, never what is written there. This is tested.
+
+### 11a. A secret written in the code (`hardcoded_secret`)
+Looked at: an assignment of a **plain string** to
+- a name (`API_KEY = "..."`), also inside a class (`class Config: SECRET_KEY = "..."`),
+- `app.secret_key` (an attribute called `secret_key` on any object), or an attribute of a name such as `app`, `config` or `settings` (`config.API_KEY = "..."`),
+- `app.config["SECRET_KEY"]` or `os.environ["X"]`,
+- a keyword of `app.config.update(...)` or `app.config.from_mapping(...)`.
+
+**Flag** when:
+1. the **name says it is a secret**: it has the word `secret`, `password`, `passwd`, `passphrase` or `token`, or `key` together with `api`, `private`, `access`, `auth`, `encryption`, `signing`, `master` or `jwt` (`API_KEY`, `dbPassword`, `JWT_SECRET_KEY`); `key` alone is **not** enough (`CACHE_KEY`); a name that ends like a label or a setting (`_url`, `_field`, `_name`, `_header`, `_env`, `_ttl`, ...) is not a secret; **and**
+2. the value is a real-looking string: not empty, no spaces (a message is not a secret) and not an obvious placeholder (`changeme`, `dev`, `your-secret-key`, `<...>`, `${...}`, `xxxx`).
+
+**Also flag** a value that looks like an AWS access key id (`AKIA` followed by 16 capital letters or digits), whatever the name is.
+
+**Not flagged:** a value read from the environment (`os.environ[...]`, `os.environ.get(...)`, `os.getenv(...)`) and a value that is not a plain string (an f-string, a `+`, a call, a number).
+
+**Decision: `os.getenv("SECRET_KEY", "dev")` is not flagged.** The real value comes from the environment and `"dev"` is a placeholder. This is a known limit: if the default were a real secret it would be missed.
+
+Finding: High, `url_path` `""`, `line_number` of the assignment. The explanation names the setting (`app.secret_key`), says anyone who can read the code can read it, and says to read it from the environment instead. Walkthrough: `docs/18-hardcoded-secret.md`.
+
+### 11b. A `.env` file that git does not ignore (`env_file_not_ignored`)
+A `.env` file usually holds passwords and keys. If `.gitignore` does not cover it, it can end up on GitHub.
+
+1. **Find** every file named `.env` or `.env.<something>` (`.env.production`, `.env.local`). `.env.example`, `.sample`, `.template`, `.dist` and `.default(s)` are meant to be committed and are skipped. A **folder** named `.env` (a virtual environment) is not a file. The folders skipped by the other rules are skipped here too.
+2. **Ask `.gitignore` the way git does.** Every `.gitignore` from the project folder down to the folder of the `.env` file is read. The **last** line that matches wins. A line that starts with `!` takes a file back out of the ignored list, so `.env*` followed by `!.env` does **not** ignore `.env`. Patterns follow git: `*` and `?` never match `/`, `**` may, a leading `/` or a `/` in the middle anchors the pattern to the folder of that `.gitignore`, a trailing `/` matches folders only, and a file inside an ignored folder is ignored. The matcher was checked against real `git check-ignore` on 1,120 cases with no difference.
+3. **Flag** the file when git would not ignore it. The explanation says which of three things is true: there is no `.gitignore` at all, no line matches, or a `!` line (shown with its line number) puts it back.
+
+Severity: **High** when the file holds a value that looks like a real secret (the same test as 11a), **Medium** otherwise. This is the only use of what is inside the file; the values are read and dropped. `file_path` is the `.env` file, `line_number` is 1 (the whole file is the problem). Walkthrough: `docs/19-env-file-not-ignored.md`.
+
+### 11c. Honest limits of the secrets rules
+- Only Python assignments are read. A secret in a `.yaml`, `.json`, `.js` or `.ini` file, inside an SQL string, in a dictionary literal or built with `+` or an f-string is not found.
+- Only the AWS key shape is recognised by value. A token with another shape (for example a Stripe or GitHub token) in a variable with a harmless name is missed.
+- `.gitignore` files **above** the scanned folder, `.git/info/exclude` and the global ignore file are not read. Whether the `.env` file was already committed is unknown (the explanation reminds the developer that ignoring it later does not remove it from git history).
+- A secret that was already pushed is not detected as such; the explanation tells the developer to treat it as leaked and change it.
+- Like every code-only result, these findings are Unconfirmed.
+
+## 12. Not covered here
+Live confirmation of any finding (FYP-2, `docs/08-verification-design.md`), ORM queries, secrets outside Python files, and taint that crosses function boundaries.
