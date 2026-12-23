@@ -12,7 +12,17 @@ from main import scan
 
 # The problem types the engine looks for. An entry without a
 # problem_type is treated as missing_login, like the example in docs/07.
-CHECKED_PROBLEM_TYPES = {"missing_login", "missing_role_check", "missing_ownership_check"}
+CHECKED_PROBLEM_TYPES = {
+    "missing_login",
+    "missing_role_check",
+    "missing_ownership_check",
+    "sql_injection",
+    "command_injection",
+    "path_traversal",
+    "template_injection",
+    "hardcoded_secret",
+    "env_file_not_ignored",
+}
 
 
 def load_ground_truth(app_folder):
@@ -48,7 +58,8 @@ def matches(entry, finding, methods):
 def describe(item, methods=None):
     """A short label such as "POST /notes/<id>/delete" for the results tables."""
     methods = methods if methods is not None else item.get("http_methods", [])
-    return (",".join(methods) + " " if methods else "") + item["url_path"]
+    # A finding that belongs to no route (a hardcoded secret) has an empty url_path.
+    return (",".join(methods) + " " if methods else "") + (item["url_path"] or item.get("problem_type", "(no route)"))
 
 
 def score_app(result, truth):

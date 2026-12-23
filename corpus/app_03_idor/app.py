@@ -1,5 +1,7 @@
+import os
 import sqlite3
-from flask import Flask, render_template_string, request, session, redirect, url_for, g
+from flask import Flask, render_template_string, request, session, redirect, url_for, g, send_file
+from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 app.secret_key = 'super-secret-key-idor-demo'
@@ -135,6 +137,20 @@ def user_profile():
         <p><b>Address:</b> {user['address']}</p>
     '''
 
+# VULNERABLE ROUTE (unsafe input): the visitor's value is used as a file name.
+@app.route('/download')
+@login_required
+def download():
+    name = request.args.get('file', '')
+    return send_file(os.path.join("files", name))
+
+
+# SAFE ROUTE: the file name is cleaned with secure_filename first.
+@app.route('/download-safe')
+@login_required
+def download_safe():
+    name = secure_filename(request.args.get('file', ''))
+    return send_file(os.path.join("files", name))
 
 if __name__ == '__main__':
     init_db()

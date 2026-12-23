@@ -2,7 +2,8 @@
 -- Matches the ERD and data dictionary in the SRS (Appendix B.4 and B.5).
 -- The engine creates it from the copy in engine/secureflow/history.py (SCHEMA);
 -- engine/tests/test_history.py checks that the two stay the same.
--- Schema version (PRAGMA user_version): 1
+-- Schema version (PRAGMA user_version): 2
+-- finding.route_id is empty for exposed_secret findings, which belong to no route.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE project (
@@ -55,9 +56,9 @@ CREATE TABLE route (
 CREATE TABLE finding (
   finding_id INTEGER PRIMARY KEY,
   scan_id INTEGER NOT NULL REFERENCES scan(scan_id) ON DELETE CASCADE,
-  route_id INTEGER NOT NULL REFERENCES route(route_id) ON DELETE CASCADE,
+  route_id INTEGER REFERENCES route(route_id) ON DELETE CASCADE,
   finding_match_key TEXT NOT NULL,
-  problem_class TEXT NOT NULL CHECK (problem_class IN ('access_control','unsafe_input')),
+  problem_class TEXT NOT NULL CHECK (problem_class IN ('access_control','unsafe_input','exposed_secret')),
   problem_type TEXT NOT NULL,
   severity TEXT NOT NULL CHECK (severity IN ('High','Medium','Low')),
   finding_status TEXT NOT NULL CHECK (finding_status IN ('suspect','unconfirmed','confirmed','discarded','unclear','fixed')),

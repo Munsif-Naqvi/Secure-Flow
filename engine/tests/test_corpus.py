@@ -1,6 +1,6 @@
 """Corpus regression: run the engine on every app in corpus/ and compare with ground_truth.json.
 
-- every missing_login, missing_role_check and missing_ownership_check route in should_flag is still flagged (no recall lost);
+- every route in should_flag (access problems and unsafe input problems) is still flagged (no recall lost);
 - nothing in should_not_flag is flagged;
 - every route in known_limitations IS flagged: these are documented limits of
   the code-only scan (for example a public page that reads the database), and
@@ -15,13 +15,37 @@ import pytest
 from test_main import run_engine
 
 CORPUS = Path(__file__).parent.parent.parent / "corpus"
+CHECKED_PROBLEM_TYPES = (
+    "missing_login",
+    "missing_role_check",
+    "missing_ownership_check",
+    "sql_injection",
+    "command_injection",
+    "path_traversal",
+    "template_injection",
+    "hardcoded_secret",
+    "env_file_not_ignored",
+)
 APPS = sorted(folder for folder in CORPUS.iterdir() if (folder / "ground_truth.json").is_file())
+
+
+def route_methods(result, finding):
+    """The HTTP methods of the route a finding belongs to.
+
+    Access findings sit on the route's own line. Unsafe input findings sit on the
+    line of the risky call inside the handler, so take the last route of the same
+    file and url_path that starts at or before the finding's line.
+    """
+    candidates = [
+        r for r in result["routes"]
+        if r["file_path"] == finding["file_path"] and r["url_path"] == finding["url_path"] and r["line_number"] <= finding["line_number"]
+    ]
+    return max(candidates, key=lambda r: r["line_number"])["http_methods"] if candidates else []
 
 
 def flagged_routes(result):
     """[(url_path, http_methods)] for every finding, with the methods of its route."""
-    methods = {(r["file_path"], r["line_number"], r["url_path"]): r["http_methods"] for r in result["routes"]}
-    return [(f["url_path"], methods[(f["file_path"], f["line_number"], f["url_path"])]) for f in result["findings"]]
+    return [(f["url_path"], route_methods(result, f)) for f in result["findings"]]
 
 
 def is_flagged(entry, flagged):
@@ -38,7 +62,7 @@ def test_corpus_app_matches_its_ground_truth(app):
     flagged = flagged_routes(run_engine(app))
 
     for entry in truth.get("should_flag", []):
-        if entry.get("problem_type", "missing_login") in ("missing_login", "missing_role_check", "missing_ownership_check"):
+        if entry.get("problem_type", "missing_login") in CHECKED_PROBLEM_TYPES:
             assert is_flagged(entry, flagged), "missed: " + entry["url_path"]
     for entry in truth.get("should_not_flag", []):
         assert not is_flagged(entry, flagged), "false alarm: " + entry["url_path"]

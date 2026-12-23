@@ -1,11 +1,14 @@
 {
   "app": "app_03_idor",
   "should_flag": [
-    { "url_path": "/user/profile", "http_methods": ["GET"], "problem_type": "missing_ownership_check" }
+    { "url_path": "/user/profile", "http_methods": ["GET"], "problem_type": "missing_ownership_check" },
+    { "url_path": "/download", "problem_type": "path_traversal" },
+    { "url_path": "", "problem_type": "hardcoded_secret" }
   ],
   "should_not_flag": [
     { "url_path": "/", "reason": "public home page" },
     { "url_path": "/login", "reason": "login page" },
-    { "url_path": "/logout", "reason": "logout page" }
+    { "url_path": "/logout", "reason": "logout page" },
+    { "url_path": "/download-safe", "reason": "cleaned with secure_filename" }
   ]
 }
