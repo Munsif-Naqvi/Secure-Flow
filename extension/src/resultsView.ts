@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { Finding, ScanResult } from './types';
 import { LastScan, MARK_PUBLIC_COMMAND, canMark } from './markPublic';
+import { SUGGEST_FIX_COMMAND } from './fixSuggestion';
 
 // What the side panel is showing right now.
 // A 'results' state with storedScanId shows an older scan read from the scan
@@ -87,6 +88,12 @@ export class ResultsView implements vscode.WebviewViewProvider {
 			const finding = this.state.result.findings[message.index];
 			if (finding && this.lastScan()) {
 				await vscode.commands.executeCommand(MARK_PUBLIC_COMMAND, finding);
+			}
+		} else if (message.type === 'suggestFix' && this.state.kind === 'results'
+			&& this.state.storedScanId === undefined && message.index !== undefined) {
+			const finding = this.state.result.findings[message.index];
+			if (finding && this.lastScan()) {
+				await vscode.commands.executeCommand(SUGGEST_FIX_COMMAND, finding);
 			}
 		} else if (message.type === 'open' && this.state.kind === 'results' && message.index !== undefined) {
 			const finding = this.state.result.findings[message.index];
@@ -264,10 +271,16 @@ function cardHtml(result: ScanResult, finding: Finding, index: number, canMarkHe
 	// it vanished after each scan, because a new scan redraws the list with no
 	// card selected.)
 	const markable = canMarkHere && canMark(finding);
-	const markButton = markable
+	// "Suggest fix" shows a rule-based fix as a preview (see fixSuggestion.ts).
+	// Like marking, it only works on the latest scan of the open folder.
+	const fixButton = canMarkHere
+		? `<button class="secondary" data-action="suggestFix" data-index="${index}" title="Shows the change first; nothing is written until you click Apply fix">Suggest fix</button>`
+		: '';
+	const markButton = canMarkHere
 		? `<div class="mark">
-				<button class="secondary" data-action="markPublic" data-index="${index}" title="Adds # secureflow: public above this route and scans again">Mark as public</button>
-				<span class="muted small">Only if this route is meant for everyone.</span>
+				${fixButton}
+				${markable ? `<button class="secondary" data-action="markPublic" data-index="${index}" title="Adds # secureflow: public above this route and scans again">Mark as public</button>
+				<span class="muted small">Only if this route is meant for everyone.</span>` : ''}
 			</div>`
 		: '';
 
@@ -346,6 +359,11 @@ const SCRIPT = `
 		}
 		if (event.target.closest('[data-action="latest"]')) {
 			vscode.postMessage({ type: 'latest' });
+			return;
+		}
+		const fix = event.target.closest('[data-action="suggestFix"]');
+		if (fix) {
+			vscode.postMessage({ type: 'suggestFix', index: Number(fix.dataset.index) });
 			return;
 		}
 		const mark = event.target.closest('[data-action="markPublic"]');

@@ -48,4 +48,4 @@ The extension reads the history through the engine (`main.py --history list|show
 - If the file cannot be read: "Scan history could not be opened." with "Try again", and "Start a new history" when it is damaged (the old file is renamed, never deleted).
 
 ## Out of scope for the midterm
-Cancel button, Docker messages, test setup screen, fix preview, report export, hover card. (The "Mark as public" action above is the only place the extension writes to the developer's files, and only when clicked.)
+Cancel button, Docker messages, test setup screen, report export, hover card. (The "Mark as public" action above and "Suggest fix" / "Apply fix" (`docs/20-fix-suggestions.md`) are the only places the extension writes to the developer's files, and only when clicked.)

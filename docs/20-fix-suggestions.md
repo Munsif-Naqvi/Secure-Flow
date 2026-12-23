@@ -1,6 +1,6 @@
 # Fix suggestions (SRS 4.9, FYP-1 part)
 
-Status: in progress. Step 1 (`missing_login`) is built. The list of supported types (TBD-8) is a proposal until both students agree.
+Status: in progress. Step 1 (engine, `missing_login`) and step 2 (extension preview and Apply) are built. The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
 
 ## The idea in one paragraph
 Every fix comes from a fixed rule for its problem type. Nothing is sent online and no AI writes code. A fix **copies what the project already does**: the missing-login fix adds the login decorator the project already uses on its other routes, instead of inventing one. When there is nothing safe to copy, SecureFlow says "No automatic fix for this one" and gives plain advice (FIX-8). Correct over clever: no fix is better than a wrong one.
@@ -8,7 +8,10 @@ Every fix comes from a fixed rule for its problem type. Nothing is sent online a
 ## Who does what
 - **Engine** (`engine/secureflow/fixes.py`) works out the change. It already has the parsed code and the exact lines.
   `python engine/main.py --suggest-fix <project_folder> <file_path> <line_number> <problem_type>` scans again, finds that finding and prints the suggestion as JSON. It never writes a file.
-- **Extension** (next step) shows the change as a side-by-side preview (FIX-2), writes it only when the developer clicks **Apply fix** (FIX-3), as one undo step (FIX-5), refuses when the file changed since the scan (FIX-9), then scans again. Re-testing live after a fix is FYP-2, so in FYP-1 the button is "Apply fix", not "Apply fix and re-test".
+- **Extension** (`extension/src/fixSuggestion.ts`, `fixEdits.ts`) offers "Suggest fix" on every card of the latest scan in the results view and as "SecureFlow: Suggest a fix" in the lightbulb on an underline. It shows the change as a side-by-side preview (FIX-2), writes it only when the developer clicks **Apply fix** (FIX-3), as one undo step (FIX-5), refuses when the file changed since the scan (FIX-9), then scans again. Re-testing live after a fix is FYP-2, so in FYP-1 the button is "Apply fix", not "Apply fix and re-test".
+  - The preview is VS Code's own side-by-side diff: the file now on the left, the file after the fix on the right (a read-only document kept in memory). A dialog asks "Apply this fix?" with the change count and the advice. Cancel closes the preview and writes nothing.
+  - When no rule fits, a dialog says "No automatic fix for this one", with the reason and the advice, and a "Copy advice" button (FIX-8). The button is always shown, because only the engine can tell whether a rule fits.
+  - The only other place the extension writes the developer's files is "Mark as public".
 
 The findings schema (`docs/04-findings.schema.json`) is not changed: the suggestion is asked for separately, when the developer opens a finding.
 
@@ -43,7 +46,7 @@ Test: `engine/tests/test_fixes.py`, fixture `engine/tests/fixtures/fix_login_app
 
 **Note for the panel:** after a login fix, the ownership rule may report the same route for the first time, because it only looks at logged-in routes. In `app_04_blog`, fixing `/post/delete/<int:post_id>` reveals that any logged-in user can delete any post. This is correct, not a fault of the fix, and the preview should say so.
 
-## Proposed list for the other types (to agree)
+## The other types (agreed list, not built yet)
 | Type | Fix |
 |---|---|
 | `sql_injection` | Text built with `+` or an f-string becomes `?` placeholders, values passed separately |
