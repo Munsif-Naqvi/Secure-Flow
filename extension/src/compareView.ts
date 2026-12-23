@@ -97,13 +97,14 @@ ${modeWarning}
 }
 
 function itemHtml(finding: Finding, group: Group, index: number): string {
+	// An exposed secret finding has an empty url_path: show its file instead.
 	const severityClass = finding.severity === 'High' ? 'high' : 'medium';
 	return `
 		<div class="card finding" role="button" tabindex="0" data-group="${group}" data-index="${index}"
 			title="Open ${escapeHtml(finding.file_path)}, line ${finding.line_number}">
 			<div class="row">
 				<span class="badge ${severityClass}">${escapeHtml(finding.severity)}</span>
-				<code>${escapeHtml(finding.url_path)}</code>
+				<code>${escapeHtml(finding.url_path !== '' ? finding.url_path : finding.file_path)}</code>
 			</div>
 			<div class="muted">${escapeHtml(finding.file_path)}, line ${finding.line_number} · ${PROBLEM_TYPES[finding.problem_type]?.title ?? 'Possible problem'}</div>
 		</div>`;

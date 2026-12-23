@@ -35,7 +35,11 @@ HISTORY_FILE = "secureflow.db"
 
 # Stored in the file (PRAGMA user_version) so a later SecureFlow can tell which
 # layout it has and upgrade it (HIST-12). Raise it when the tables change.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Version history:
+#   1  first layout.
+#   2  finding.route_id may be empty (an exposed_secret finding belongs to no
+#      route) and problem_class also allows 'exposed_secret'.
 
 # The eleven tables of the ERD (Appendix B.4), field by field from the data
 # dictionary (B.5). Dates are ISO text, true/false is 0/1. Keep this the same
@@ -91,9 +95,9 @@ CREATE TABLE route (
 CREATE TABLE finding (
   finding_id INTEGER PRIMARY KEY,
   scan_id INTEGER NOT NULL REFERENCES scan(scan_id) ON DELETE CASCADE,
-  route_id INTEGER NOT NULL REFERENCES route(route_id) ON DELETE CASCADE,
+  route_id INTEGER REFERENCES route(route_id) ON DELETE CASCADE,
   finding_match_key TEXT NOT NULL,
-  problem_class TEXT NOT NULL CHECK (problem_class IN ('access_control','unsafe_input')),
+  problem_class TEXT NOT NULL CHECK (problem_class IN ('access_control','unsafe_input','exposed_secret')),
   problem_type TEXT NOT NULL,
   severity TEXT NOT NULL CHECK (severity IN ('High','Medium','Low')),
   finding_status TEXT NOT NULL CHECK (finding_status IN ('suspect','unconfirmed','confirmed','discarded','unclear','fixed')),
@@ -200,6 +204,8 @@ def connect_and_prepare(path):
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             create_tables(connection)
+        elif version < SCHEMA_VERSION:
+            upgrade_tables(connection, version)
         elif version > SCHEMA_VERSION:
             raise HistoryUnavailable(
                 "Scan history was made by a newer SecureFlow (version " + str(version) + ")."
@@ -220,6 +226,38 @@ def create_tables(connection):
     connection.executescript(SCHEMA)
     connection.execute("PRAGMA user_version = " + str(SCHEMA_VERSION))
     connection.commit()
+
+
+def upgrade_tables(connection, version):
+    """Bring a file made by an older SecureFlow up to SCHEMA_VERSION, keeping every scan."""
+    if version == 1:
+        # SQLite cannot change a column's NOT NULL or CHECK in place, so the
+        # finding table is rebuilt: make the new one, copy the rows, swap.
+        # Foreign keys are switched off while swapping so that dropping the
+        # old table does not delete the evidence and fix rows that point to it.
+        connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with connection:
+                # Order matters (SQLite's own advice): new table first, then
+                # drop the old one, then rename the new one. Renaming the old
+                # table instead would make evidence and fix_proposal point to it.
+                connection.execute(
+                    finding_table_sql().replace("CREATE TABLE finding (",
+                                                "CREATE TABLE finding_v2 ("))
+                connection.execute("INSERT INTO finding_v2 SELECT * FROM finding")
+                connection.execute("DROP TABLE finding")  # also drops its index
+                connection.execute("ALTER TABLE finding_v2 RENAME TO finding")
+                connection.execute(
+                    "CREATE INDEX idx_finding_match ON finding(finding_match_key)")
+                connection.execute("PRAGMA user_version = 2")
+        finally:
+            connection.execute("PRAGMA foreign_keys = ON")
+
+
+def finding_table_sql():
+    """The CREATE TABLE text of the finding table, taken from SCHEMA."""
+    start = SCHEMA.index("CREATE TABLE finding (")
+    return SCHEMA[start:SCHEMA.index(");", start) + 1]
 
 
 def put_aside_damaged_file(path):
@@ -258,9 +296,10 @@ def save_scan(connection, result, notes=()):
              result["summary"]["problems_confirmed"]),
         ).lastrowid
 
-        # Remember each route's new route_id by (file, line, path) so that each
-        # finding can point to its route.
+        # Remember each route's new route_id so that each finding can point
+        # to its route (see route_id_for).
         route_ids = {}
+        stored_routes = []
         for route in result["routes"]:
             route_id = connection.execute(
                 "INSERT INTO route (scan_id, url_path, http_methods, file_path, line_number,"
@@ -273,13 +312,14 @@ def save_scan(connection, result, notes=()):
             # GET and POST). Findings do not say their method, so the first
             # route at that place is used.
             route_ids.setdefault(route_place(route), route_id)
+            stored_routes.append((route, route_id))
 
         for finding in result["findings"]:
             connection.execute(
                 "INSERT INTO finding (scan_id, route_id, finding_match_key, problem_class,"
                 " problem_type, severity, finding_status, file_path, line_number, explanation)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (scan_id, route_ids[route_place(finding)], finding["finding_match_key"],
+                (scan_id, route_id_for(finding, route_ids, stored_routes), finding["finding_match_key"],
                  finding["problem_class"], finding["problem_type"], finding["severity"],
                  finding["finding_status"], finding["file_path"], finding["line_number"],
                  finding["explanation"]),
@@ -292,6 +332,32 @@ def save_scan(connection, result, notes=()):
                 (scan_id, scan.get("finished_at") or scan["started_at"], level, step, message),
             )
     return scan_id
+
+
+def route_id_for(finding, route_ids, stored_routes):
+    """The route_id a finding belongs to, or None when it belongs to no route.
+
+    - Access control findings sit on the route's own line: exact match on
+      file, line and path.
+    - Unsafe input findings sit on the line of the risky call inside the
+      handler, so the line differs: the route in the same file with the same
+      path whose line is the closest one above the finding.
+    - Exposed secret findings have url_path "" and belong to no route (None).
+    """
+    if finding["url_path"] == "":
+        return None
+    exact = route_ids.get(route_place(finding))
+    if exact is not None:
+        return exact
+    best_line, best_id = None, None
+    for route, route_id in stored_routes:
+        if (route["file_path"] == finding["file_path"]
+                and route["url_path"] == finding["url_path"]
+                and route["line_number"] <= finding["line_number"]
+                and (best_line is None or route["line_number"] > best_line)):
+            best_line, best_id = route["line_number"], route_id
+    # No route found: store the finding without a route rather than lose it.
+    return best_id
 
 
 def route_place(item):
@@ -516,8 +582,8 @@ def stored_findings(connection, scan_id):
     """The findings of one stored scan, in the engine's JSON format, in code order."""
     rows = connection.execute(
         "SELECT finding_match_key, problem_class, problem_type, severity, finding_status,"
-        " route.url_path, finding.file_path, finding.line_number, explanation"
-        " FROM finding JOIN route USING (route_id)"
+        " COALESCE(route.url_path, ''), finding.file_path, finding.line_number, explanation"
+        " FROM finding LEFT JOIN route USING (route_id)"
         " WHERE finding.scan_id = ? ORDER BY finding.file_path, finding.line_number,"
         " finding.finding_id",
         (scan_id,),

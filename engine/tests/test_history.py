@@ -231,3 +231,83 @@ def test_a_history_that_cannot_be_saved_does_not_break_the_scan(project):
     assert completed.returncode == 0
     assert json.loads(completed.stdout)["findings"]
     assert "not saved to history" in completed.stderr
+
+
+# --- Findings from the unsafe input and exposed secrets rules (schema version 2) ---
+
+NEW_TYPES_APP = '''from flask import Flask, request
+import sqlite3
+
+app = Flask(__name__)
+app.secret_key = "a-real-looking-secret-1234"
+
+
+@app.route("/search")
+def search():
+    q = request.args.get("q")
+    db = sqlite3.connect("shop.db")
+    return str(db.execute("SELECT * FROM items WHERE name = '" + q + "'").fetchall())
+'''
+
+
+def test_injection_and_secret_findings_are_stored_and_read_back(tmp_path):
+    folder = tmp_path / "new_types_app"
+    folder.mkdir()
+    (folder / "app.py").write_text(NEW_TYPES_APP, encoding="utf-8")
+    project = str(folder)
+    scan_id = save(project)
+
+    connection = open_db(project)
+    rows = dict(connection.execute(
+        "SELECT finding.problem_type, route.url_path FROM finding"
+        " LEFT JOIN route USING (route_id) WHERE finding.scan_id = ?", (scan_id,)).fetchall())
+    connection.close()
+    # The SQL finding sits on the execute line, not the route line, but is
+    # still tied to its route. The secret belongs to no route.
+    assert rows["sql_injection"] == "/search"
+    assert rows["hardcoded_secret"] is None
+
+    connection = history.open_existing_history(project)
+    stored = history.stored_scan(connection, project, scan_id)
+    connection.close()
+    by_type = {f["problem_type"]: f for f in stored["findings"]}
+    assert by_type["hardcoded_secret"]["url_path"] == ""
+    assert by_type["sql_injection"]["url_path"] == "/search"
+
+
+def test_a_version_1_file_is_upgraded_and_keeps_its_scans(project):
+    # Build a file exactly as version 1 made it, with one finding and its evidence.
+    old_schema = history.SCHEMA.replace(
+        "  route_id INTEGER REFERENCES route(route_id) ON DELETE CASCADE,",
+        "  route_id INTEGER NOT NULL REFERENCES route(route_id) ON DELETE CASCADE,",
+    ).replace("'access_control','unsafe_input','exposed_secret'", "'access_control','unsafe_input'")
+    assert old_schema != history.SCHEMA
+    path = history.history_path(project)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.executescript(old_schema)
+    connection.executescript("""
+        INSERT INTO project VALUES (1, 'p', '/p', '2026-12-01T00:00:00Z');
+        INSERT INTO scan VALUES (1, 1, NULL, 'code_only', 'completed',
+            '2026-12-01T00:00:00Z', NULL, NULL, 1, 0);
+        INSERT INTO route VALUES (1, 1, '/a', '["GET"]', 'app.py', 3, '[]');
+        INSERT INTO finding VALUES (1, 1, 1, 'k', 'access_control', 'missing_login',
+            'Medium', 'unconfirmed', 'app.py', 3, 'x');
+        INSERT INTO evidence VALUES (1, 1, NULL, NULL, NULL);
+        PRAGMA user_version = 1;
+    """)
+    connection.close()
+
+    save(project)  # opening for writing upgrades the file, then saves a new scan
+
+    connection = open_db(project)
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert connection.execute("SELECT count(*) FROM scan").fetchone()[0] == 2
+    assert connection.execute("SELECT explanation FROM finding WHERE finding_id = 1").fetchone() == ("x",)
+    # The evidence row still points to the finding table, not to a leftover copy.
+    assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert "finding_v2" not in table_names(connection)
+    evidence_sql = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE name = 'evidence'").fetchone()[0]
+    assert "REFERENCES finding(" in evidence_sql
+    connection.close()
