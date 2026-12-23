@@ -3,6 +3,7 @@
 Usage:
     python engine/main.py [--save-history] <project_folder>
     python engine/main.py --history <command> <project_folder> [scan_id ...]
+    python engine/main.py --suggest-fix <project_folder> <file_path> <line_number> <problem_type>
 
 Prints the scan result as JSON on standard output, in the format of
 docs/04-findings.schema.json.
@@ -14,6 +15,9 @@ writes nothing, so tests and the scorer leave the corpus folders untouched.
 
 With --history the engine does not scan: it lists, shows, compares or deletes
 stored scans for the "Show Scan History" panel (secureflow/history_commands.py).
+
+With --suggest-fix the engine prints the rule-based fix for one finding
+(secureflow/fixes.py, SRS 4.9). It never writes the file itself.
 
 Midterm step 4: the engine finds the Flask routes (secureflow/routes.py),
 detects each route's login protections (secureflow/protections.py) and lists
@@ -32,7 +36,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
-from secureflow import history, history_commands
+from secureflow import fixes, history, history_commands
 from secureflow.developer_marks import add_developer_marks
 from secureflow.ownership_check import missing_ownership_findings
 from secureflow.protections import add_protections
@@ -73,6 +77,40 @@ def find_python_files(project_path):
 def scan(project_path):
     """Build the scan result as a Python dict (turned into JSON by main)."""
     started_at = now_iso()
+    analysis = analyse(project_path)
+    return {
+        "schema_version": "1.0",
+        "scan": {
+            "project_path": project_path,
+            "scan_mode": "code_only",
+            "scan_status": "completed",
+            "started_at": started_at,
+            "finished_at": now_iso(),
+            "files_scanned": len(analysis.files),
+            "files_skipped": analysis.files_skipped,
+        },
+        "routes": [route.to_dict() for route in analysis.routes],
+        "findings": analysis.findings,
+        "summary": {
+            "suspects_found": len(analysis.findings),
+            "problems_confirmed": 0,  # Only a live test can confirm (FYP-2).
+        },
+    }
+
+
+class Analysis:
+    """Everything one scan learned. The fix command (--suggest-fix) needs the
+    parsed files and routes too, not only the findings."""
+
+    def __init__(self, files, routes, findings, files_skipped):
+        self.files = files
+        self.routes = routes
+        self.findings = findings
+        self.files_skipped = files_skipped
+
+
+def analyse(project_path):
+    """Run every rule on the project and return an Analysis."""
     python_files = find_python_files(project_path)
     trees, files_skipped = parse_files(project_path, python_files)
     files = collect_files(trees)
@@ -103,31 +141,15 @@ def scan(project_path):
     findings += env_file_findings(project_path)
     # Keep the list in code order (file, then line), whatever rule found each one.
     findings.sort(key=lambda finding: (finding["file_path"], finding["line_number"]))
-
-    return {
-        "schema_version": "1.0",
-        "scan": {
-            "project_path": project_path,
-            "scan_mode": "code_only",
-            "scan_status": "completed",
-            "started_at": started_at,
-            "finished_at": now_iso(),
-            "files_scanned": len(trees),
-            "files_skipped": files_skipped,
-        },
-        "routes": [route.to_dict() for route in routes],
-        "findings": findings,
-        "summary": {
-            "suspects_found": len(findings),
-            "problems_confirmed": 0,  # Only a live test can confirm (FYP-2).
-        },
-    }
+    return Analysis(files, routes, findings, files_skipped)
 
 
 def main(argv):
     arguments = argv[1:]
     if arguments[:1] == ["--history"]:
         return history_commands.main(arguments[1:])
+    if arguments[:1] == ["--suggest-fix"]:
+        return suggest_fix_command(arguments[1:])
     save = "--save-history" in arguments
     if save:
         arguments.remove("--save-history")
@@ -152,6 +174,27 @@ def main(argv):
     if save:
         save_to_history(result)
     print(json.dumps(result, indent=2))
+    return 0
+
+
+def suggest_fix_command(arguments):
+    """--suggest-fix <project_folder> <file_path> <line_number> <problem_type>
+
+    Scans the project again, finds that finding and prints its fix suggestion
+    as JSON (secureflow/fixes.py). Nothing is written: the extension shows the
+    change as a preview and applies it only when the developer clicks Apply.
+    """
+    if len(arguments) != 4 or not arguments[2].isdigit():
+        print("Usage: python engine/main.py --suggest-fix <project_folder> <file_path> <line_number> <problem_type>",
+              file=sys.stderr)
+        return 2
+    project_path = os.path.abspath(arguments[0])
+    if not os.path.isdir(project_path):
+        print("Not a folder: " + project_path, file=sys.stderr)
+        return 2
+    analysis = analyse(project_path)
+    suggestion = fixes.suggest_fix(project_path, analysis, arguments[1], int(arguments[2]), arguments[3])
+    print(json.dumps(suggestion, indent=2))
     return 0
 
 

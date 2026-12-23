@@ -1,0 +1,162 @@
+"""Fix suggestions (secureflow/fixes.py, docs/20-fix-suggestions.md).
+
+Each fix is checked the same way: apply it to a copy of the app, check the
+file still parses, scan again and check the finding is gone while every
+other finding stays.
+"""
+
+import ast
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ENGINE = Path(__file__).parent.parent
+sys.path.insert(0, str(ENGINE))
+import main  # noqa: E402  (main.py is not in a package)
+from secureflow import fixes  # noqa: E402
+from secureflow.fixes import apply_edits  # noqa: E402
+
+FIXTURES = Path(__file__).parent / "fixtures"
+CORPUS = ENGINE.parent / "corpus"
+
+
+def main_suggest(folder, file_path, line, problem_type):
+    """What `main.py --suggest-fix` prints, without starting a new Python."""
+    folder = str(folder)
+    return fixes.suggest_fix(folder, main.analyse(folder), file_path, line, problem_type)
+
+
+def key(finding):
+    return (finding["problem_type"], finding["url_path"], finding["file_path"])
+
+
+def apply_fix(folder, suggestion):
+    """Write the fix's edits into the files of `folder` (a temporary copy)."""
+    by_file = {}
+    for change in suggestion["edits"]:
+        by_file.setdefault(change["file_path"], []).append(change)
+    for file_path, edits in by_file.items():
+        path = Path(folder) / file_path
+        new_text = apply_edits(path.read_text(encoding="utf-8"), edits)
+        ast.parse(new_text)  # the fixed file must still be valid Python
+        path.write_text(new_text, encoding="utf-8")
+
+
+def check_fix_removes_only_that_finding(folder, finding):
+    """Apply the finding's fix and scan again. The finding must be gone and
+    every other finding must still be there.
+
+    A fix may let a later rule look at the route for the first time: once a
+    route has a login check, the ownership rule checks it too (app_04_blog
+    /post/delete). Such a new finding is allowed, but only on the same route.
+    """
+    before = main.analyse(str(folder)).findings
+    suggestion = main_suggest(folder, finding["file_path"], finding["line_number"], finding["problem_type"])
+    assert suggestion["status"] == "fix_available", suggestion["reason"]
+    apply_fix(folder, suggestion)
+    after = set(map(key, main.analyse(str(folder)).findings))
+    assert key(finding) not in after
+    assert set(map(key, before)) - {key(finding)} <= after
+    for new in after - set(map(key, before)):
+        assert new[1:] == key(finding)[1:], "the fix caused a new finding elsewhere: " + str(new)
+    return suggestion
+
+
+@pytest.fixture
+def login_app(tmp_path):
+    folder = tmp_path / "fix_login_app"
+    shutil.copytree(FIXTURES / "fix_login_app", folder)
+    return folder
+
+
+def finding_at(folder, url_path, problem_type="missing_login"):
+    for finding in main.analyse(str(folder)).findings:
+        if finding["url_path"] == url_path and finding["problem_type"] == problem_type:
+            return finding
+    raise AssertionError("no finding for " + url_path)
+
+
+# --- missing_login -----------------------------------------------------------
+
+def test_login_fix_adds_the_decorator_the_project_uses(login_app):
+    finding = finding_at(login_app, "/orders")
+    suggestion = check_fix_removes_only_that_finding(login_app, finding)
+    assert suggestion["title"] == "Add @login_required to this route"
+    text = (login_app / "app.py").read_text()
+    assert '@app.route("/orders", methods=["GET", "POST"])\n@login_required\ndef orders():' in text
+    # Lines around the change keep their comments (FIX-4).
+    assert '    return "orders"  # this comment must survive the fix' in text
+
+
+def test_login_fix_moves_a_misplaced_decorator_below_the_route(login_app):
+    finding = finding_at(login_app, "/settings")
+    suggestion = check_fix_removes_only_that_finding(login_app, finding)
+    assert suggestion["title"] == "Move @login_required below the route decorator"
+    text = (login_app / "app.py").read_text()
+    assert '@app.route("/settings")\n@login_required\ndef settings():' in text
+    assert text.count("\n@login_required\n") == 2  # /account and /settings: moved, not copied
+
+
+def test_login_fix_copies_the_import_into_another_file(login_app):
+    finding = finding_at(login_app, "/reports/monthly")
+    check_fix_removes_only_that_finding(login_app, finding)
+    text = (login_app / "reports.py").read_text()
+    assert "from flask_login import login_required\n" in text
+    assert '@bp.route("/monthly")\n@login_required\ndef monthly():' in text
+
+
+def test_add_url_rule_route_gets_advice_only(login_app):
+    finding = finding_at(login_app, "/export")
+    suggestion = main_suggest(login_app, "app.py", finding["line_number"], "missing_login")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert "add_url_rule" in suggestion["reason"]
+    assert suggestion["edits"] == []
+    assert suggestion["advice"]  # plain advice is always given (FIX-8)
+
+
+def test_project_without_a_login_decorator_gets_no_guess(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask, request\n"
+        "app = Flask(__name__)\n"
+        "\n"
+        "@app.route('/orders')\n"
+        "def orders():\n"
+        "    return request.args.get('id', '')\n"
+    )
+    suggestion = main_suggest(tmp_path, "app.py", 4, "missing_login")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert "does not guess" in suggestion["reason"]
+
+
+def test_a_finding_that_is_gone_is_reported(login_app):
+    suggestion = main_suggest(login_app, "app.py", 1, "missing_login")
+    assert suggestion["status"] == "finding_not_found"
+
+
+@pytest.mark.parametrize("app", sorted(path.name for path in CORPUS.glob("app_*")))
+def test_every_missing_login_fix_in_the_corpus_works(tmp_path, app):
+    """On a fresh copy for each finding, so one fix never hides another."""
+    findings = [f for f in main.analyse(str(CORPUS / app)).findings if f["problem_type"] == "missing_login"]
+    for number, finding in enumerate(findings):
+        folder = tmp_path / str(number)
+        shutil.copytree(CORPUS / app, folder, ignore=shutil.ignore_patterns(".secureflow"))
+        check_fix_removes_only_that_finding(folder, finding)
+
+
+# --- the command line --------------------------------------------------------
+
+def test_suggest_fix_command_prints_json(login_app):
+    completed = subprocess.run(
+        [sys.executable, str(ENGINE / "main.py"), "--suggest-fix", str(login_app), "app.py", "15", "missing_login"],
+        capture_output=True, text=True, check=True,
+    )
+    suggestion = json.loads(completed.stdout)
+    assert suggestion["status"] == "fix_available"
+    assert suggestion["edits"] == [{"file_path": "app.py", "line": 16, "remove": 0, "insert": ["@login_required"]}]
+    # Suggesting never changes the file.
+    assert (login_app / "app.py").read_text() == (FIXTURES / "fix_login_app" / "app.py").read_text()
+
