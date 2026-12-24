@@ -1,6 +1,6 @@
 # Fix suggestions (SRS 4.9, FYP-1 part)
 
-Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`), step 6 (`template_injection`), step 7 (`hardcoded_secret`), step 8 (`env_file_not_ignored`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
+Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`), step 6 (`template_injection`), step 7 (`hardcoded_secret`), step 8 (`env_file_not_ignored`), step 9 (`missing_role_check` copy-only, `missing_ownership_check` advice-only). All nine finding types are covered. The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
 
 ## The idea in one paragraph
 Every fix comes from a fixed rule for its problem type. Nothing is sent online and no AI writes code. A fix **copies what the project already does**: the missing-login fix adds the login decorator the project already uses on its other routes, instead of inventing one. When there is nothing safe to copy, SecureFlow says "No automatic fix for this one" and gives plain advice (FIX-8). Correct over clever: no fix is better than a wrong one.
@@ -126,8 +126,13 @@ The advice also says: if the file was already committed, `git rm --cached .env`,
 
 Tests: fixtures `env_missing` (`.gitignore` created) and `env_negated` (new last line beats `!.env`), a file in a sub-folder with a `.gitignore` that has no final newline, the nested `!` refusal, and corpus `app_01_ecommerce`.
 
-## The other types (agreed list, not built yet)
-| Type | Fix |
-|---|---|
-| `missing_role_check` | Only when the project already has a role decorator or role check to copy; otherwise advice |
-| `missing_ownership_check` | Advice and a snippet to copy only |
+### missing_role_check (copy only)
+Like the login fix, with role decorators instead of login ones:
+1. A role decorator **above** the route decorator (Flask ignores it) is moved below it.
+2. Otherwise a role decorator the project already uses on other routes is added above the `def` line, chosen the same way as for login (same file first, then the most used, then by name; it must be defined or imported in this file, or an absolute import is copied). "Role decorator" means a login-style decorator whose name has `admin`, `role`, `permission`, `superuser` or `moderator`.
+3. **No fix** when the project has none to copy (corpus `app_02_admin_cms`): which role may open the page, and how the app stores it, is the developer's decision. An inline check such as `if session["role"] != "admin": abort(403)` is not copied.
+
+Tests: fixture `role_app` (four routes get `@admin_only`, the misplaced one is moved), corpus `app_02_admin_cms` (advice only).
+
+### missing_ownership_check (advice only)
+Always "No automatic fix", with the advice to add the owner to the query (`AND user_id = ?` with the logged-in user's id) or compare the owner and return 403. The right check depends on how the app stores the logged-in user and which column holds the owner.

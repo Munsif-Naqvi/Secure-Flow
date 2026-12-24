@@ -509,3 +509,35 @@ def test_the_corpus_env_file_is_fixed(tmp_path):
     shutil.copytree(CORPUS / "app_01_ecommerce", folder, ignore=shutil.ignore_patterns(".secureflow"))
     check_fix_removes_only_that_finding(folder, env_finding(folder))
     assert (folder / ".gitignore").read_text() == ".env\n"
+
+
+# --- missing_role_check and missing_ownership_check --------------------------
+
+@pytest.mark.parametrize("url_path", ["/admin/settings", "/panel", "/admin/stats", "/tools/cleanup"])
+def test_role_fix_copies_the_role_decorator_the_project_uses(tmp_path, url_path):
+    folder = copy_fixture(tmp_path, "role_app")
+    suggestion = check_fix_removes_only_that_finding(folder, finding_at(folder, url_path, "missing_role_check"))
+    assert suggestion["edits"][-1]["insert"] == ["@admin_only"]
+
+
+def test_role_fix_moves_a_misplaced_role_decorator(tmp_path):
+    folder = copy_fixture(tmp_path, "role_app")
+    suggestion = check_fix_removes_only_that_finding(folder, finding_at(folder, "/admin/purge", "missing_role_check"))
+    assert suggestion["title"] == "Move @admin_only below the route decorator"
+    assert '@app.route("/admin/purge")\n@login_required\n@admin_only\ndef admin_purge():' in (folder / "app.py").read_text()
+
+
+def test_role_fix_does_not_guess_when_the_project_has_no_role_decorator():
+    finding = finding_at(CORPUS / "app_02_admin_cms", "/admin/dashboard", "missing_role_check")
+    suggestion = main_suggest(CORPUS / "app_02_admin_cms", "app.py", finding["line_number"], "missing_role_check")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert "does not guess" in suggestion["reason"]
+    assert suggestion["advice"]
+
+
+def test_ownership_check_gets_advice_only():
+    finding = finding_at(CORPUS / "app_03_idor", "/user/profile", "missing_ownership_check")
+    suggestion = main_suggest(CORPUS / "app_03_idor", "app.py", finding["line_number"], "missing_ownership_check")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert suggestion["edits"] == []
+    assert "user_id" in suggestion["advice"]

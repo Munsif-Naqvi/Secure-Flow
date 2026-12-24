@@ -214,8 +214,9 @@ def written_with_decorator(route):
                for decorator in route.handler.decorator_list)
 
 
-def login_decorator_to_copy(analysis, route):
-    """Pick the login decorator the project already uses on other routes.
+def login_decorator_to_copy(analysis, route, want_role=False):
+    """Pick the login decorator the project already uses on other routes
+    (with want_role, a role decorator such as @admin_required instead).
 
     Returns (decorator text, import line or None), or None if there is no
     safe choice. Decorators in the same file come first, then the most used.
@@ -229,7 +230,7 @@ def login_decorator_to_copy(analysis, route):
             if not label:
                 continue
             text = ast.unparse(decorator)
-            if any(word in text.lower() for word in ROLE_WORDS):
+            if any(word in text.lower() for word in ROLE_WORDS) != want_role:
                 continue
             same_file = other.file_path == route.file_path
             counts[(same_file, text)] += 1
@@ -935,8 +936,57 @@ def fix_env_file(project_path, analysis, finding):
     return Fix(title, edits)
 
 
+# ---------------------------------------------------------------------------
+# missing_role_check: copy a role decorator the project already uses
+# ---------------------------------------------------------------------------
+
+def fix_missing_role_check(project_path, analysis, finding):
+    route = route_of(analysis, finding)
+    if route is None:
+        return "SecureFlow could not find the route of this finding."
+    handler = route.handler
+    if not isinstance(handler, (ast.FunctionDef, ast.AsyncFunctionDef)) or not written_with_decorator(route):
+        return "This route is registered with add_url_rule, so there is no decorator line to add the role check to."
+    lines = read_lines(project_path, route.file_path)
+    # A role decorator above the route decorator is ignored by Flask: move it below.
+    misplaced = [decorator for decorator in route.decorators_above
+                 if protection_label(decorator) and any(word in ast.unparse(decorator).lower() for word in ROLE_WORDS)]
+    if misplaced:
+        indent = indent_of(lines[handler.lineno - 1])
+        edits, moved = [], []
+        for decorator in misplaced:
+            first, last = decorator.lineno - 1, decorator.end_lineno
+            if not lines[first].lstrip().startswith("@"):
+                return "The misplaced role decorator is not on a line of its own, so SecureFlow cannot move it."
+            edits.append(edit(route.file_path, decorator.lineno, last - first, []))
+            moved += [indent + line.strip() for line in lines[first:last]]
+        edits.append(edit(route.file_path, handler.lineno, 0, moved))
+        return Fix("Move " + ", ".join("@" + ast.unparse(d) for d in misplaced) + " below the route decorator", edits)
+
+    choice = login_decorator_to_copy(analysis, route, want_role=True)
+    if choice is None:
+        return ("SecureFlow did not find a role decorator (such as @admin_required) on your other routes to copy. "
+                "Which role may open this page, and how your app stores the role, is your decision, "
+                "so SecureFlow does not guess.")
+    text, import_line = choice
+    edits = []
+    if import_line:
+        edits.append(edit(route.file_path, import_insert_line(analysis.files[route.file_path].tree), 0, [import_line]))
+    edits.append(edit(route.file_path, handler.lineno, 0, [indent_of(lines[handler.lineno - 1]) + "@" + text]))
+    return Fix("Add @" + text + " to this route, as on your other admin routes", edits)
+
+
+def fix_missing_ownership_check(project_path, analysis, finding):
+    """Advice only (agreed for FYP-1): the right check depends on how the app
+    stores the logged-in user and which column holds the owner."""
+    return ("Which records a user may open depends on how your app stores the logged-in user "
+            "and which column holds the owner, so SecureFlow gives advice instead of changing the code.")
+
+
 FIX_BUILDERS = {
     "missing_login": fix_missing_login,
+    "missing_role_check": fix_missing_role_check,
+    "missing_ownership_check": fix_missing_ownership_check,
     "sql_injection": fix_sql_injection,
     "command_injection": fix_command_injection,
     "path_traversal": fix_path_traversal,
