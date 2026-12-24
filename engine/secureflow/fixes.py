@@ -22,9 +22,9 @@ import ast
 import os
 from collections import Counter
 
-from secureflow import sql_injection
+from secureflow import command_injection, sql_injection
 from secureflow.protections import protection_label
-from secureflow.taint import find_tainted_sink
+from secureflow.taint import _call_name, find_tainted_sink
 
 FIX_FORMAT_VERSION = "1.0"
 
@@ -571,7 +571,119 @@ def replace_node(file_path, lines, node, new_text):
     return edit(file_path, node.lineno, node.end_lineno - node.lineno + 1, [new_line])
 
 
+# ---------------------------------------------------------------------------
+# command_injection: a list of arguments, with no shell
+# ---------------------------------------------------------------------------
+
+# Characters that mean something to the shell. A command whose fixed text has
+# one of these used shell features (pipes, redirects, variables, wildcards,
+# quotes), which a list of arguments would not reproduce, so it is not rewritten.
+SHELL_CHARACTERS = set("|&;<>()$`\\\"'*?[]#~=%{}!\n")
+
+
+def fix_command_injection(project_path, analysis, finding):
+    found = sink_call(analysis, finding, command_injection._command_sink, command_injection.SANITIZERS)
+    if found is None:
+        return "SecureFlow could not find the command of this finding."
+    route, call = found
+    name = _call_name(call.func)
+    source = read_source(project_path, route.file_path)
+    lines = source.splitlines()
+
+    if name == "os.system":
+        # os.system returns the exit code. subprocess.run returns something
+        # else, so the call is only replaced when nothing uses its result.
+        if not is_bare_statement(route.handler, call):
+            return ("The result of os.system is used, and subprocess.run returns something different, "
+                    "so SecureFlow does not replace it.")
+        if len(call.args) != 1 or call.keywords:
+            return "This os.system call has unusual arguments, so SecureFlow does not rewrite it."
+        command = call.args[0]
+    elif name in command_injection.SUBPROCESS_SINKS:
+        command = call.args[0]
+        if isinstance(command, (ast.List, ast.Tuple)):
+            if len(command.elts) != 1:
+                return "The command list has several parts and shell=True, so SecureFlow does not rewrite it."
+            command = command.elts[0]
+    else:
+        return ("os.popen returns a stream that a subprocess call would replace with something different, "
+                "so SecureFlow does not rewrite it.")
+
+    if isinstance(command, ast.Name):
+        return "The command is built on another line, so SecureFlow does not rewrite it."
+    parts = query_parts(command)
+    if parts is None and isinstance(command, (ast.BinOp, ast.JoinedStr, ast.Call)) \
+            and not (isinstance(command, ast.Call) and is_visitor_read(command)):
+        return ("The command is built in a way SecureFlow does not rewrite "
+                "(it rewrites +, f-strings, % and .format() only).")
+    arguments = command_arguments(parts or [command])
+    if isinstance(arguments, str):
+        return arguments
+    argument_list = "[" + ", ".join(python_string(arg) if isinstance(arg, str) else ast.get_source_segment(source, arg)
+                                    for arg in arguments) + "]"
+
+    edits = []
+    if name == "os.system":
+        new_call = "subprocess.run(" + argument_list + ")"
+        info = analysis.files[route.file_path]
+        if not imports_module(info.tree, "subprocess"):
+            edits.append(edit(route.file_path, import_insert_line(info.tree), 0, ["import subprocess"]))
+        title = "Run the command as a list of arguments with subprocess.run, with no shell"
+    else:
+        # Same function, so the result is the same kind; only shell=True goes.
+        rest = [ast.get_source_segment(source, arg) for arg in call.args[1:]]
+        rest += [ast.get_source_segment(source, keyword) for keyword in call.keywords if keyword.arg != "shell"]
+        new_call = ast.get_source_segment(source, call.func) + "(" + ", ".join([argument_list] + rest) + ")"
+        title = "Pass the command as a list of arguments and remove shell=True"
+    edits.append(replace_node(route.file_path, lines, call, new_call))
+    return Fix(title, edits)
+
+
+def is_visitor_read(call):
+    """True for request.args.get(...) and similar: the whole command comes from the visitor."""
+    return isinstance(call.func, ast.Attribute) and "request" in ast.unparse(call.func)
+
+
+def is_bare_statement(handler, call):
+    """True if the call is a statement of its own, so nothing uses its result."""
+    return any(isinstance(node, ast.Expr) and node.value is call for node in ast.walk(handler))
+
+
+def imports_module(tree, module):
+    """True if the file has `import <module>` at the top level."""
+    return any(isinstance(node, ast.Import) and any(alias.name == module and alias.asname is None
+                                                    for alias in node.names)
+               for node in tree.body)
+
+
+def command_arguments(parts):
+    """Turn the command's parts into a list of arguments: str for fixed words,
+    an ast node for each visitor value. Or a string with the reason it cannot."""
+    for part in parts:
+        if isinstance(part, str) and SHELL_CHARACTERS & set(part):
+            return ("The command uses shell features (such as pipes, quotes, variables or wildcards), "
+                    "which a list of arguments would not keep, so SecureFlow does not rewrite it.")
+    arguments = []
+    for index, part in enumerate(parts):
+        if isinstance(part, str):
+            arguments += part.split()
+            continue
+        before = parts[index - 1] if index > 0 else ""
+        after = parts[index + 1] if index + 1 < len(parts) else ""
+        if not isinstance(before, str) or not isinstance(after, str):
+            return "Two values are joined directly together in the command, so SecureFlow does not rewrite it."
+        # The value must be a whole word: spaces on both sides (or the end).
+        if (before and not before[-1].isspace()) or (after and not after[0].isspace()):
+            return ("The value is glued to other text in the command (for example --name=value), "
+                    "so SecureFlow does not rewrite it.")
+        arguments.append(part)
+    if not arguments or not isinstance(arguments[0], str):
+        return "The visitor chooses the program itself, which no rewrite can make safe."
+    return arguments
+
+
 FIX_BUILDERS = {
     "missing_login": fix_missing_login,
     "sql_injection": fix_sql_injection,
+    "command_injection": fix_command_injection,
 }

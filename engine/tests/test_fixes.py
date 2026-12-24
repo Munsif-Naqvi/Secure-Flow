@@ -246,3 +246,54 @@ def test_the_corpus_sql_injection_is_fixed(tmp_path):
     folder = tmp_path / "app_04_blog"
     shutil.copytree(CORPUS / "app_04_blog", folder, ignore=shutil.ignore_patterns(".secureflow"))
     check_fix_removes_only_that_finding(folder, sql_finding(folder, "/search"))
+
+
+# --- command_injection -------------------------------------------------------
+
+def cmd_finding(folder, url_path):
+    return finding_at(folder, url_path, "command_injection")
+
+
+@pytest.mark.parametrize("url_path, expected", [
+    ("/ping/system", 'subprocess.run(["ping", "-c", "1", host])'),
+    ("/check/shell_run", 'subprocess.run(["host", target])'),
+    ("/check/shell_popen", 'subprocess.Popen(["echo", target])'),
+    ("/check/shell_output", 'out = subprocess.check_output(["ls", arg])'),
+    ("/tools/<tool_name>", 'subprocess.run(["which", tool_name])'),
+])
+def test_flagged_commands_in_the_cmdi_fixture_are_fixed(tmp_path, url_path, expected):
+    folder = copy_fixture(tmp_path, "cmdi_app")
+    check_fix_removes_only_that_finding(folder, cmd_finding(folder, url_path))
+    text = (folder / "app.py").read_text()
+    assert expected in text
+    assert "shell=True" not in text.split(expected)[1].split("\n")[0]
+
+
+def test_os_system_fix_adds_import_subprocess(tmp_path):
+    folder = copy_fixture(tmp_path, "fix_cmdi_app")
+    suggestion = check_fix_removes_only_that_finding(folder, cmd_finding(folder, "/ping"))
+    assert suggestion["edits"][0]["insert"] == ["import subprocess"]
+    text = (folder / "app.py").read_text()
+    assert "from flask import Flask, request\nimport subprocess\n" in text
+    assert '    subprocess.run(["ping", "-c", "1", host])\n' in text
+
+
+@pytest.mark.parametrize("folder_name, url_path, reason", [
+    ("fix_cmdi_app", "/ping-code", "result of os.system is used"),
+    ("fix_cmdi_app", "/grep", "shell features"),
+    ("fix_cmdi_app", "/dig", "glued to other text"),
+    ("fix_cmdi_app", "/run", "chooses the program itself"),
+    ("cmdi_app", "/lookup/popen", "os.popen"),
+])
+def test_command_fix_refuses_when_a_rewrite_could_change_the_command(folder_name, url_path, reason):
+    folder = FIXTURES / folder_name
+    finding = cmd_finding(folder, url_path)
+    suggestion = main_suggest(folder, "app.py", finding["line_number"], "command_injection")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert reason in suggestion["reason"]
+
+
+def test_the_corpus_command_injection_is_fixed(tmp_path):
+    folder = tmp_path / "app_01_ecommerce"
+    shutil.copytree(CORPUS / "app_01_ecommerce", folder, ignore=shutil.ignore_patterns(".secureflow"))
+    check_fix_removes_only_that_finding(folder, cmd_finding(folder, "/ping"))

@@ -1,6 +1,6 @@
 # Fix suggestions (SRS 4.9, FYP-1 part)
 
-Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
+Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
 
 ## The idea in one paragraph
 Every fix comes from a fixed rule for its problem type. Nothing is sent online and no AI writes code. A fix **copies what the project already does**: the missing-login fix adds the login decorator the project already uses on its other routes, instead of inventing one. When there is nothing safe to copy, SecureFlow says "No automatic fix for this one" and gives plain advice (FIX-8). Correct over clever: no fix is better than a wrong one.
@@ -61,10 +61,24 @@ The fix rewrites the query so the visitor's value is passed separately: `db.exec
 
 Tests: `test_fixes.py`, fixtures `sqli_app` (all 11 flagged queries are fixed), `fix_sqli_app` (two values, several lines, and the three refusals) and `fix_sqli_pg` (`%s`).
 
+### command_injection
+The fix runs the command as a list of arguments with no shell: `os.system("ping -c 1 " + host)` becomes `subprocess.run(["ping", "-c", "1", host])`. With no shell, the visitor's value is one argument and can never start a second command.
+
+1. **Find the call** with the rule's own taint walk, as for SQL.
+2. **Which call:**
+   - `subprocess.run/Popen/call/check_call/check_output(..., shell=True)`: same function, the command becomes a list and `shell=True` goes. Other arguments stay. The result is the same kind as before. A command list with one string (`["echo " + x]`) is read as that string.
+   - `os.system(...)` only when it is a statement of its own. It becomes `subprocess.run([...])` and `import subprocess` is added if the file lacks it. When its exit code is used, no fix: `subprocess.run` returns something else.
+   - `os.popen(...)`: no fix, it returns a stream that a rewrite would change.
+3. **Split the command** into text and values with the same `query_parts` as the SQL fix, then split the text into words on spaces.
+4. **No fix when:** the text holds a shell character (`| & ; < > ( ) $ `` ` `` \ " ' * ? [ ] # ~ = % { } !` or a new line), because the command used shell features a list would not keep; a value is glued to other text (`"@" + host`); two values touch; the visitor chooses the program itself; or the command is built on another line.
+
+Why not `shlex.quote(value)`? It keeps the shell, and it only protects Unix shells: on Windows `os.system` uses `cmd.exe`, where it does not help. A list with no shell is safe on both.
+
+Tests: fixtures `cmdi_app` (5 of 6 flagged commands fixed; `os.popen` refused) and `fix_cmdi_app` (adding the import, and four refusals), plus corpus `app_01_ecommerce` `/ping`.
+
 ## The other types (agreed list, not built yet)
 | Type | Fix |
 |---|---|
-| `command_injection` | `os.system("ping " + host)` becomes `subprocess.run(["ping", host])`, only when the command has no shell symbols |
 | `path_traversal` | `send_file(os.path.join(folder, name))` becomes `send_from_directory(folder, name)` |
 | `template_injection` | `render_template_string("Hello " + name)` becomes `render_template_string("Hello {{ name }}", name=name)` |
 | `hardcoded_secret` | The string becomes `os.environ["SECRET_KEY"]` (name from the variable), plus a warning to change the old secret |
