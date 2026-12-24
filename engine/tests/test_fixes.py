@@ -297,3 +297,54 @@ def test_the_corpus_command_injection_is_fixed(tmp_path):
     folder = tmp_path / "app_01_ecommerce"
     shutil.copytree(CORPUS / "app_01_ecommerce", folder, ignore=shutil.ignore_patterns(".secureflow"))
     check_fix_removes_only_that_finding(folder, cmd_finding(folder, "/ping"))
+
+
+# --- path_traversal ----------------------------------------------------------
+
+def path_finding(folder, url_path):
+    return finding_at(folder, url_path, "path_traversal")
+
+
+@pytest.mark.parametrize("url_path, expected", [
+    ("/read/open", 'filename = secure_filename(request.args.get("file", "readme.txt"))'),
+    ("/download/send", 'name = secure_filename(request.args.get("name", "report.pdf"))'),
+    ("/delete/remove", 'target = secure_filename(request.form.get("target", ""))'),
+    ("/read/joined", 'full_path = os.path.join("/var/data", secure_filename(name))'),
+])
+def test_flagged_paths_in_the_path_fixture_are_fixed(tmp_path, url_path, expected):
+    folder = copy_fixture(tmp_path, "path_app")
+    suggestion = check_fix_removes_only_that_finding(folder, path_finding(folder, url_path))
+    assert len(suggestion["edits"]) == 1  # secure_filename is imported already
+    assert expected in (folder / "app.py").read_text()
+
+
+def test_path_fix_wraps_only_the_visitor_part_and_adds_the_import(tmp_path):
+    folder = copy_fixture(tmp_path, "fix_path_app")
+    check_fix_removes_only_that_finding(folder, path_finding(folder, "/report"))
+    text = (folder / "app.py").read_text()
+    assert "from flask import Flask, request, send_file\nfrom werkzeug.utils import secure_filename\n" in text
+    assert 'send_file(os.path.join(BASE, secure_filename(request.args.get("name", ""))))' in text
+
+
+def test_path_fix_handles_an_f_string(tmp_path):
+    folder = copy_fixture(tmp_path, "fix_path_app")
+    check_fix_removes_only_that_finding(folder, path_finding(folder, "/invoice"))
+    assert 'open(f"/srv/invoices/{secure_filename(number)}.pdf", "rb")' in (folder / "app.py").read_text()
+
+
+@pytest.mark.parametrize("folder_name, url_path, reason", [
+    ("path_app", "/files/<path:subpath>", "sub-folders"),
+    ("fix_path_app", "/log", "more than one place"),
+])
+def test_path_fix_refuses_when_a_rewrite_could_be_wrong(folder_name, url_path, reason):
+    folder = FIXTURES / folder_name
+    finding = path_finding(folder, url_path)
+    suggestion = main_suggest(folder, "app.py", finding["line_number"], "path_traversal")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert reason in suggestion["reason"]
+
+
+def test_the_corpus_path_traversal_is_fixed(tmp_path):
+    folder = tmp_path / "app_03_idor"
+    shutil.copytree(CORPUS / "app_03_idor", folder, ignore=shutil.ignore_patterns(".secureflow"))
+    check_fix_removes_only_that_finding(folder, path_finding(folder, "/download"))

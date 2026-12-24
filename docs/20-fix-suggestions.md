@@ -1,6 +1,6 @@
 # Fix suggestions (SRS 4.9, FYP-1 part)
 
-Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
+Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
 
 ## The idea in one paragraph
 Every fix comes from a fixed rule for its problem type. Nothing is sent online and no AI writes code. A fix **copies what the project already does**: the missing-login fix adds the login decorator the project already uses on its other routes, instead of inventing one. When there is nothing safe to copy, SecureFlow says "No automatic fix for this one" and gives plain advice (FIX-8). Correct over clever: no fix is better than a wrong one.
@@ -76,10 +76,22 @@ Why not `shlex.quote(value)`? It keeps the shell, and it only protects Unix shel
 
 Tests: fixtures `cmdi_app` (5 of 6 flagged commands fixed; `os.popen` refused) and `fix_cmdi_app` (adding the import, and four refusals), plus corpus `app_01_ecommerce` `/ping`.
 
+### path_traversal
+The fix cleans the visitor's part of the path with `secure_filename(...)` (from `werkzeug.utils`, which comes with Flask): `send_file(os.path.join("files", name))` becomes `send_file(os.path.join("files", secure_filename(name)))`. `secure_filename` turns `../../etc/passwd` into `etc_passwd`, so the name can no longer climb out of the folder.
+
+1. **Find the call** with the rule's own taint walk. `sink_call(..., with_taint_check=True)` also hands back the rule's `check_taint`, so the fix can ask "does this part come from the visitor?" exactly as the rule would.
+2. **Find the path:** the first argument, or the second for `send_from_directory`. A path in a variable is followed back to its one assignment, as for SQL.
+3. **Find the visitor's parts:** the arguments of `os.path.join(...)`, or the values of `+`, f-strings, `%` and `.format()` (`query_parts`), or the whole path. Only the parts `check_taint` marks are wrapped; folder names and the developer's own variables stay.
+4. **Write:** each part gets `secure_filename(` and `)` around it, by inserting text at its byte columns (`wrap_nodes`); nothing else on the line moves. `from werkzeug.utils import secure_filename` is added if the file lacks it.
+5. **No fix when:** the URL uses `<path:name>`, which means sub-folders are wanted and `secure_filename` would remove them (advice: `safe_join`); or the path is built in more than one place.
+
+Why not `send_from_directory`? Maheen's rule flags its file name argument too, so the scan after the fix would still report it. The fix must agree with the rule. (`send_from_directory` is in fact safe; whether the rule should accept it is for both students to decide.)
+
+Tests: fixtures `path_app` (4 of 5 flagged paths fixed; `<path:subpath>` refused) and `fix_path_app` (only the visitor's part wrapped, the import added, an f-string, one refusal), plus corpus `app_03_idor` `/download`.
+
 ## The other types (agreed list, not built yet)
 | Type | Fix |
 |---|---|
-| `path_traversal` | `send_file(os.path.join(folder, name))` becomes `send_from_directory(folder, name)` |
 | `template_injection` | `render_template_string("Hello " + name)` becomes `render_template_string("Hello {{ name }}", name=name)` |
 | `hardcoded_secret` | The string becomes `os.environ["SECRET_KEY"]` (name from the variable), plus a warning to change the old secret |
 | `env_file_not_ignored` | Add `.env` to `.gitignore` (made if missing), plus `git rm --cached` advice |

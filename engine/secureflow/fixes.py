@@ -22,7 +22,7 @@ import ast
 import os
 from collections import Counter
 
-from secureflow import command_injection, sql_injection
+from secureflow import command_injection, path_traversal, sql_injection
 from secureflow.protections import protection_label
 from secureflow.taint import _call_name, find_tainted_sink
 
@@ -354,11 +354,13 @@ def fix_sql_injection(project_path, analysis, finding):
     return Fix("Pass the visitor's value separately with " + placeholder + " placeholders", edits)
 
 
-def sink_call(analysis, finding, sink_checker, sanitizers):
+def sink_call(analysis, finding, sink_checker, sanitizers, with_taint_check=False):
     """The route and the exact call node the taint rule reported, or None.
 
     Runs the same taint walk as the rule, so the fix rewrites exactly the call
-    the rule found (the first unsafe one in the handler).
+    the rule found (the first unsafe one in the handler). With
+    `with_taint_check`, also returns the rule's own check_taint(expression),
+    which answers "does this come from the visitor?" as it stood at that call.
     """
     for route in analysis.routes:
         handler = route.handler
@@ -371,12 +373,15 @@ def sink_call(analysis, finding, sink_checker, sanitizers):
         def remember(call, check_taint):
             source = sink_checker(call, check_taint)
             if source is not None:
-                calls.append(call)
+                calls.append((call, check_taint))
             return source
 
         hit = find_tainted_sink(route, remember, sanitizers=sanitizers)
         if hit is not None and hit[0] == finding["line_number"]:
-            return route, calls[-1]
+            call, check_taint = calls[-1]
+            if with_taint_check:
+                return route, call, check_taint
+            return route, call
     return None
 
 
@@ -682,8 +687,96 @@ def command_arguments(parts):
     return arguments
 
 
+# ---------------------------------------------------------------------------
+# path_traversal: clean the visitor's value with secure_filename
+# ---------------------------------------------------------------------------
+
+def fix_path_traversal(project_path, analysis, finding):
+    found = sink_call(analysis, finding, path_traversal._path_sink, path_traversal.SANITIZERS,
+                      with_taint_check=True)
+    if found is None:
+        return "SecureFlow could not find the file operation of this finding."
+    route, call, check_taint = found
+    name = _call_name(call.func)
+    path = call.args[1] if name in path_traversal.SECOND_ARG_SINKS else call.args[0]
+
+    if isinstance(path, ast.Name) and not check_taint_is_direct(path, route):
+        # The path was built on an earlier line: full_path = os.path.join(...)
+        assignment = single_assignment(route.handler, path.id, call)
+        if assignment is None:
+            return "The file path is built in more than one place, so SecureFlow does not rewrite it."
+        path = assignment.value
+
+    values = visitor_parts_of_path(path, check_taint)
+    if isinstance(values, str):
+        return values
+    for value in values:
+        if isinstance(value, ast.Name) and is_path_converter(route, value.id):
+            return ("The URL lets the visitor choose sub-folders (<path:" + value.id + ">). secure_filename "
+                    "would remove them, so SecureFlow does not change it. Use werkzeug's safe_join instead.")
+
+    lines = read_lines(project_path, route.file_path)
+    edits = []
+    info = analysis.files[route.file_path]
+    if "secure_filename" not in info.imports and not defined_at_top(info.tree, "secure_filename"):
+        edits.append(edit(route.file_path, import_insert_line(info.tree), 0,
+                          ["from werkzeug.utils import secure_filename"]))
+    edits.append(wrap_nodes(route.file_path, lines, values, "secure_filename(", ")"))
+    return Fix("Clean the visitor's file name with secure_filename", edits)
+
+
+def check_taint_is_direct(name_node, route):
+    """True if the name is a URL variable itself (so there is no line that builds it)."""
+    return name_node.id in {argument.arg for argument in route.handler.args.args}
+
+
+def visitor_parts_of_path(path, check_taint):
+    """The parts of the path expression that come from the visitor, or a reason.
+
+    Reads a plain value, os.path.join(...), and text joined with +, f-strings,
+    % or .format(). Fixed parts (folder names, variables the visitor does not
+    control) are left alone.
+    """
+    if isinstance(path, ast.Call) and _call_name(path.func) in ("os.path.join", "path.join", "join"):
+        candidates = list(path.args)
+    elif isinstance(path, (ast.BinOp, ast.JoinedStr)) or (
+            isinstance(path, ast.Call) and isinstance(path.func, ast.Attribute) and path.func.attr == "format"):
+        parts = query_parts(path)
+        if parts is None:
+            return "The file path is built in a way SecureFlow does not rewrite."
+        candidates = [part for part in parts if not isinstance(part, str)]
+    else:
+        candidates = [path]
+    values = [candidate for candidate in candidates if check_taint(candidate) is not None]
+    if not values:
+        return "SecureFlow could not tell which part of the file path comes from the visitor."
+    return values
+
+
+def is_path_converter(route, name):
+    return "<path:" + name + ">" in route.url_path
+
+
+def wrap_nodes(file_path, lines, nodes, prefix, suffix):
+    """One edit that puts prefix/suffix around each node, keeping everything
+    else on those lines exactly as it is. Columns are UTF-8 byte offsets."""
+    first = min(node.lineno for node in nodes)
+    last = max(node.end_lineno for node in nodes)
+    block = [line.encode("utf-8") for line in lines[first - 1:last]]
+    # Insert from the end backwards, so earlier offsets stay right.
+    inserts = []
+    for node in nodes:
+        inserts.append((node.end_lineno, node.end_col_offset, suffix))
+        inserts.append((node.lineno, node.col_offset, prefix))
+    for line_number, column, text in sorted(inserts, reverse=True):
+        row = line_number - first
+        block[row] = block[row][:column] + text.encode("utf-8") + block[row][column:]
+    return edit(file_path, first, last - first + 1, [row.decode("utf-8") for row in block])
+
+
 FIX_BUILDERS = {
     "missing_login": fix_missing_login,
     "sql_injection": fix_sql_injection,
     "command_injection": fix_command_injection,
+    "path_traversal": fix_path_traversal,
 }
