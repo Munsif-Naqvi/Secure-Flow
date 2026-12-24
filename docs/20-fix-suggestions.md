@@ -1,6 +1,6 @@
 # Fix suggestions (SRS 4.9, FYP-1 part)
 
-Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
+Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`), step 6 (`template_injection`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
 
 ## The idea in one paragraph
 Every fix comes from a fixed rule for its problem type. Nothing is sent online and no AI writes code. A fix **copies what the project already does**: the missing-login fix adds the login decorator the project already uses on its other routes, instead of inventing one. When there is nothing safe to copy, SecureFlow says "No automatic fix for this one" and gives plain advice (FIX-8). Correct over clever: no fix is better than a wrong one.
@@ -89,10 +89,22 @@ Why not `send_from_directory`? Maheen's rule flags its file name argument too, s
 
 Tests: fixtures `path_app` (4 of 5 flagged paths fixed; `<path:subpath>` refused) and `fix_path_app` (only the visitor's part wrapped, the import added, an f-string, one refusal), plus corpus `app_03_idor` `/download`.
 
+### template_injection
+The fix keeps the template text fixed and passes the visitor's value in as a variable: `render_template_string("<h3>Hello " + name + "</h3>")` becomes `render_template_string("<h3>Hello {{ name }}</h3>", name=name)`. Jinja2 treats a variable as data, so `{{ 7*7 }}` typed by a visitor is shown as text, not run.
+
+1. **Find the call** with the rule's own taint walk.
+2. **Only `render_template_string(template, ...)`** with one positional argument. Its other keywords are kept. `Template(...)` and `env.from_string(...)` get advice only: their values are given to `.render()` on another line.
+3. **Split the template** with `query_parts` (a template in a variable is followed back to its one assignment, as for SQL).
+4. **Each value becomes `{{ name }}`** plus `name=<value's code>`. A plain variable keeps its own name; anything else is `value`, `value2`, ... A name already used by a keyword gets a number. The same value used twice becomes one variable.
+5. **No fix when** the value sits inside a `{{ }}` or `{% %}` tag (it was template code on purpose), or the template is built in more than one place.
+
+Side effect to know: Flask escapes HTML in variables of `render_template_string`, so a value that held HTML on purpose is now shown as text. That also closes an XSS hole.
+
+Tests: fixtures `ssti_app` (2 of 4 flagged templates fixed; `Template` and `from_string` refused) and `fix_ssti_app` (a request read named `value`, an existing keyword kept, a variable with a repeated value, a value inside `{{ }}` refused), plus corpus `app_02_admin_cms` `/greet`.
+
 ## The other types (agreed list, not built yet)
 | Type | Fix |
 |---|---|
-| `template_injection` | `render_template_string("Hello " + name)` becomes `render_template_string("Hello {{ name }}", name=name)` |
 | `hardcoded_secret` | The string becomes `os.environ["SECRET_KEY"]` (name from the variable), plus a warning to change the old secret |
 | `env_file_not_ignored` | Add `.env` to `.gitignore` (made if missing), plus `git rm --cached` advice |
 | `missing_role_check` | Only when the project already has a role decorator or role check to copy; otherwise advice |

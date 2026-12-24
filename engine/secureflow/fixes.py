@@ -22,7 +22,7 @@ import ast
 import os
 from collections import Counter
 
-from secureflow import command_injection, path_traversal, sql_injection
+from secureflow import command_injection, path_traversal, sql_injection, template_injection
 from secureflow.protections import protection_label
 from secureflow.taint import _call_name, find_tainted_sink
 
@@ -774,9 +774,84 @@ def wrap_nodes(file_path, lines, nodes, prefix, suffix):
     return edit(file_path, first, last - first + 1, [row.decode("utf-8") for row in block])
 
 
+# ---------------------------------------------------------------------------
+# template_injection: a fixed template, the value passed in by name
+# ---------------------------------------------------------------------------
+
+def fix_template_injection(project_path, analysis, finding):
+    found = sink_call(analysis, finding, template_injection._template_sink, template_injection.SANITIZERS)
+    if found is None:
+        return "SecureFlow could not find the template of this finding."
+    route, call = found
+    if _call_name(call.func) not in ("render_template_string", "flask.render_template_string"):
+        return ("The visitor's value goes into Template(...) or from_string(...), and the values are given "
+                "to .render() somewhere else, so SecureFlow does not rewrite it.")
+    if len(call.args) != 1:
+        return "This render_template_string call has unusual arguments, so SecureFlow does not rewrite it."
+
+    source = read_source(project_path, route.file_path)
+    template = call.args[0]
+    assignment = None
+    if isinstance(template, ast.Name):
+        assignment = single_assignment(route.handler, template.id, call)
+        if assignment is None:
+            return "The template text is built in more than one place, so SecureFlow does not rewrite it."
+        template = assignment.value
+    parts = query_parts(template)
+    if parts is None:
+        return ("The template text is built in a way SecureFlow does not rewrite "
+                "(it rewrites +, f-strings, % and .format() only).")
+
+    taken = {keyword.arg for keyword in call.keywords}
+    texts, keywords = [], []
+    reused = {}  # value's code -> its template variable name
+    for part in parts:
+        if isinstance(part, str):
+            texts.append(part)
+            continue
+        if inside_template_tag("".join(texts)):
+            return "The value sits inside a {{ }} or {% %} tag, so SecureFlow does not rewrite it."
+        code = ast.get_source_segment(source, part)
+        if code in reused:  # the same value twice: one variable is enough
+            texts.append("{{ " + reused[code] + " }}")
+            continue
+        base = part.id if isinstance(part, ast.Name) else "value"
+        name, number = base, 2
+        while name in taken:  # value, value2, value3, ...
+            name, number = base + str(number), number + 1
+        taken.add(name)
+        reused[code] = name
+        texts.append("{{ " + name + " }}")
+        keywords.append(name + "=" + code)
+    if assignment is not None and changed_between(route.handler, [p for p in parts if not isinstance(p, str)],
+                                                  assignment, call):
+        return "A value used in the template changes before it is shown, so SecureFlow does not rewrite it."
+
+    lines = source.splitlines()
+    old_keywords = [ast.get_source_segment(source, keyword) for keyword in call.keywords]
+    function = ast.get_source_segment(source, call.func)
+    new_template = python_string("".join(texts))
+    edits = []
+    if assignment is None:
+        edits.append(replace_node(route.file_path, lines, call,
+                                  function + "(" + ", ".join([new_template] + old_keywords + keywords) + ")"))
+    else:
+        edits.append(replace_node(route.file_path, lines, assignment.value, new_template))
+        edits.append(replace_node(route.file_path, lines, call,
+                                  function + "(" + ", ".join([call.args[0].id]
+                                                             + old_keywords + keywords) + ")"))
+    return Fix("Keep the template fixed and pass the visitor's value in as a variable", edits)
+
+
+def inside_template_tag(text):
+    """True if the text so far has opened a {{ or {% tag that is not closed yet."""
+    return text.count("{{") > text.count("}}") or text.count("{%") > text.count("%}")
+
+
 FIX_BUILDERS = {
     "missing_login": fix_missing_login,
     "sql_injection": fix_sql_injection,
     "command_injection": fix_command_injection,
     "path_traversal": fix_path_traversal,
+    "template_injection": fix_template_injection,
 }

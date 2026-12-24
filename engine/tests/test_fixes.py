@@ -348,3 +348,53 @@ def test_the_corpus_path_traversal_is_fixed(tmp_path):
     folder = tmp_path / "app_03_idor"
     shutil.copytree(CORPUS / "app_03_idor", folder, ignore=shutil.ignore_patterns(".secureflow"))
     check_fix_removes_only_that_finding(folder, path_finding(folder, "/download"))
+
+
+# --- template_injection ------------------------------------------------------
+
+def ssti_finding(folder, url_path):
+    return finding_at(folder, url_path, "template_injection")
+
+
+@pytest.mark.parametrize("url_path, expected", [
+    ("/greet/concat", 'render_template_string("<h1>Hello {{ name }}</h1>", name=name)'),
+    ("/greet/fstring", 'render_template_string("<p>{{ bio }}</p>", bio=bio)'),
+])
+def test_flagged_templates_in_the_ssti_fixture_are_fixed(tmp_path, url_path, expected):
+    folder = copy_fixture(tmp_path, "ssti_app")
+    check_fix_removes_only_that_finding(folder, ssti_finding(folder, url_path))
+    assert expected in (folder / "app.py").read_text()
+
+
+def test_template_fix_names_a_request_read_value_and_keeps_keywords(tmp_path):
+    folder = copy_fixture(tmp_path, "fix_ssti_app")
+    check_fix_removes_only_that_finding(folder, ssti_finding(folder, "/hello"))
+    assert ('render_template_string("<h1>{{ title }}</h1><p>Hi {{ value }}</p>", title="Welcome", '
+            'value=request.args.get("name", ""))') in (folder / "app.py").read_text()
+
+
+def test_template_fix_follows_the_variable_and_reuses_a_repeated_value(tmp_path):
+    folder = copy_fixture(tmp_path, "fix_ssti_app")
+    check_fix_removes_only_that_finding(folder, ssti_finding(folder, "/echo"))
+    text = (folder / "app.py").read_text()
+    assert '    page = "<p>{{ word }}, {{ word }}!</p>"\n' in text
+    assert "    return render_template_string(page, word=word)\n" in text
+
+
+@pytest.mark.parametrize("folder_name, url_path, reason", [
+    ("fix_ssti_app", "/calc", "inside a {{ }}"),
+    ("ssti_app", "/preview/jinja_template", "Template(...)"),
+    ("ssti_app", "/banner/<text>", "from_string(...)"),
+])
+def test_template_fix_refuses_when_a_rewrite_could_be_wrong(folder_name, url_path, reason):
+    folder = FIXTURES / folder_name
+    finding = ssti_finding(folder, url_path)
+    suggestion = main_suggest(folder, "app.py", finding["line_number"], "template_injection")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert reason in suggestion["reason"]
+
+
+def test_the_corpus_template_injection_is_fixed(tmp_path):
+    folder = tmp_path / "app_02_admin_cms"
+    shutil.copytree(CORPUS / "app_02_admin_cms", folder, ignore=shutil.ignore_patterns(".secureflow"))
+    check_fix_removes_only_that_finding(folder, ssti_finding(folder, "/greet"))
