@@ -160,3 +160,89 @@ def test_suggest_fix_command_prints_json(login_app):
     # Suggesting never changes the file.
     assert (login_app / "app.py").read_text() == (FIXTURES / "fix_login_app" / "app.py").read_text()
 
+
+
+# --- sql_injection -----------------------------------------------------------
+
+def copy_fixture(tmp_path, name):
+    folder = tmp_path / name
+    shutil.copytree(FIXTURES / name, folder)
+    return folder
+
+
+def sql_finding(folder, url_path):
+    return finding_at(folder, url_path, "sql_injection")
+
+
+@pytest.mark.parametrize("url_path", [
+    "/search/concat", "/search/fstring", "/search/percent", "/search/format", "/store/<store_name>",
+    "/api/find", "/search/spread", "/search/strip", "/search/header", "/search/cookie", "/upload/name",
+])
+def test_every_flagged_query_in_the_sqli_fixture_is_fixed(tmp_path, url_path):
+    folder = copy_fixture(tmp_path, "sqli_app")
+    check_fix_removes_only_that_finding(folder, sql_finding(folder, url_path))
+
+
+def test_sql_fix_removes_the_quotes_and_passes_the_value_apart(tmp_path):
+    folder = copy_fixture(tmp_path, "sqli_app")
+    check_fix_removes_only_that_finding(folder, sql_finding(folder, "/search/fstring"))
+    assert 'cursor.execute("SELECT * FROM users WHERE name = ?", (name,))' in (folder / "app.py").read_text()
+
+
+def test_sql_fix_rewrites_the_line_that_builds_the_query_too(tmp_path):
+    folder = copy_fixture(tmp_path, "sqli_app")
+    check_fix_removes_only_that_finding(folder, sql_finding(folder, "/search/concat"))
+    text = (folder / "app.py").read_text()
+    assert '    sql = "SELECT * FROM users WHERE name = ?"\n' in text
+    assert "    cursor.execute(sql, (name,))\n" in text
+
+
+def test_sql_fix_handles_two_values_and_a_call_over_several_lines(tmp_path):
+    folder = copy_fixture(tmp_path, "fix_sqli_app")
+    check_fix_removes_only_that_finding(folder, sql_finding(folder, "/orders"))
+    check_fix_removes_only_that_finding(folder, sql_finding(folder, "/notes"))
+    text = (folder / "app.py").read_text()
+    assert 'execute("SELECT * FROM orders WHERE user_id = ? AND status = ?", (uid, status))' in text
+    assert 'rows = db().execute("SELECT * FROM notes WHERE title = ?", (title,)).fetchall()\n' in text
+
+
+@pytest.mark.parametrize("url_path, reason", [
+    ("/table", "table or column name"),
+    ("/like", "inside a quoted SQL text"),
+    ("/twice", "more than one place"),
+])
+def test_sql_fix_refuses_when_a_rewrite_could_be_wrong(url_path, reason):
+    folder = FIXTURES / "fix_sqli_app"
+    finding = sql_finding(folder, url_path)
+    suggestion = main_suggest(folder, "app.py", finding["line_number"], "sql_injection")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert reason in suggestion["reason"]
+
+
+def test_sql_fix_uses_percent_s_for_psycopg2(tmp_path):
+    folder = copy_fixture(tmp_path, "fix_sqli_pg")
+    check_fix_removes_only_that_finding(folder, sql_finding(folder, "/search"))
+    assert 'cursor.execute("SELECT * FROM posts WHERE title = %s", (q,))' in (folder / "app.py").read_text()
+
+
+def test_sql_fix_does_not_guess_the_database_library(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask, request\n"
+        "from mydb import connection\n"
+        "app = Flask(__name__)\n"
+        "\n"
+        "@app.route('/s')\n"
+        "def s():\n"
+        "    q = request.args.get('q')\n"
+        "    connection.execute(\"SELECT * FROM t WHERE a = '\" + q + \"'\")\n"
+        "    return 'ok'\n"
+    )
+    suggestion = main_suggest(tmp_path, "app.py", 8, "sql_injection")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert "does not guess" in suggestion["reason"]
+
+
+def test_the_corpus_sql_injection_is_fixed(tmp_path):
+    folder = tmp_path / "app_04_blog"
+    shutil.copytree(CORPUS / "app_04_blog", folder, ignore=shutil.ignore_patterns(".secureflow"))
+    check_fix_removes_only_that_finding(folder, sql_finding(folder, "/search"))

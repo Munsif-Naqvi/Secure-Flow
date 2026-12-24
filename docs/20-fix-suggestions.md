@@ -1,6 +1,6 @@
 # Fix suggestions (SRS 4.9, FYP-1 part)
 
-Status: in progress. Step 1 (engine, `missing_login`) and step 2 (extension preview and Apply) are built. The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
+Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
 
 ## The idea in one paragraph
 Every fix comes from a fixed rule for its problem type. Nothing is sent online and no AI writes code. A fix **copies what the project already does**: the missing-login fix adds the login decorator the project already uses on its other routes, instead of inventing one. When there is nothing safe to copy, SecureFlow says "No automatic fix for this one" and gives plain advice (FIX-8). Correct over clever: no fix is better than a wrong one.
@@ -46,10 +46,24 @@ Test: `engine/tests/test_fixes.py`, fixture `engine/tests/fixtures/fix_login_app
 
 **Note for the panel:** after a login fix, the ownership rule may report the same route for the first time, because it only looks at logged-in routes. In `app_04_blog`, fixing `/post/delete/<int:post_id>` reveals that any logged-in user can delete any post. This is correct, not a fault of the fix, and the preview should say so.
 
+### sql_injection
+The fix rewrites the query so the visitor's value is passed separately: `db.execute("... WHERE title = '" + q + "'")` becomes `db.execute("... WHERE title = ?", (q,))`.
+
+1. **Find the call.** The finding sits on the line of the risky `.execute(...)`. The fix runs the same taint walk as the rule (`taint.find_tainted_sink`) and keeps the exact call node it reports, so it rewrites the same call the rule found.
+2. **Check the call.** Only `.execute(query)` with one argument. A query in a variable (`sql = ...; execute(sql)`) is followed back to its line only if the variable is set once, used once, and no value in it changes between the two lines. Then both lines are rewritten.
+3. **Split the query** into fixed text and values. Four shapes are read: `+`, f-strings (no `!r` or `:format`), `"...%s..." % values` (only `%s`), and `"...{}...".format(values)` (only `{}`). Anything else: no fix.
+4. **Make each value a placeholder.** Quotes right around a value (`'` + q + `'`) were an SQL string, so they go. No fix when:
+   - the value is only part of a quoted text, for example a `LIKE '%...%'` pattern;
+   - it does not follow `=`, `<`, `>`, `(`, `,` or a word such as `LIKE`, `IN`, `VALUES`, `AND`: it may be a table or column name, which a placeholder cannot replace;
+   - two values touch each other, or the text already holds a placeholder.
+5. **Pick the placeholder** from the database library the file imports: `?` for `sqlite3`, `%s` for `psycopg2`, `psycopg`, `pymysql`, `MySQLdb`, `mysql`. With none in the file, the project's only one. Unknown or mixed: no fix (SecureFlow does not guess).
+6. **Write the line.** The values keep their original code text (`data["title"]`). Everything before and after the call on its line stays (`rows = ... .fetchall()`). A call written over several lines becomes one line. Columns from `ast` are UTF-8 byte offsets, so lines are cut as bytes.
+
+Tests: `test_fixes.py`, fixtures `sqli_app` (all 11 flagged queries are fixed), `fix_sqli_app` (two values, several lines, and the three refusals) and `fix_sqli_pg` (`%s`).
+
 ## The other types (agreed list, not built yet)
 | Type | Fix |
 |---|---|
-| `sql_injection` | Text built with `+` or an f-string becomes `?` placeholders, values passed separately |
 | `command_injection` | `os.system("ping " + host)` becomes `subprocess.run(["ping", host])`, only when the command has no shell symbols |
 | `path_traversal` | `send_file(os.path.join(folder, name))` becomes `send_from_directory(folder, name)` |
 | `template_injection` | `render_template_string("Hello " + name)` becomes `render_template_string("Hello {{ name }}", name=name)` |

@@ -22,7 +22,9 @@ import ast
 import os
 from collections import Counter
 
+from secureflow import sql_injection
 from secureflow.protections import protection_label
+from secureflow.taint import find_tainted_sink
 
 FIX_FORMAT_VERSION = "1.0"
 
@@ -286,6 +288,290 @@ def import_insert_line(tree):
     return last + 1
 
 
+# ---------------------------------------------------------------------------
+# sql_injection: placeholders in the SQL text, values passed separately
+# ---------------------------------------------------------------------------
+
+# The placeholder each database library expects. sqlite3 uses ?, the others %s.
+PLACEHOLDERS = {
+    "sqlite3": "?",
+    "psycopg2": "%s", "psycopg": "%s", "pymysql": "%s", "MySQLdb": "%s", "mysql": "%s",
+}
+
+# A value may only become a placeholder where SQL expects a value: after one
+# of these. Anywhere else (for example "SELECT * FROM " + table) it may be a
+# table or column name, which a placeholder cannot replace.
+VALUE_POSITION_ENDINGS = ("=", "<", ">", "(", ",")
+VALUE_POSITION_WORDS = ("like", "is", "in", "values", "between", "and", "or", "not")
+
+
+def fix_sql_injection(project_path, analysis, finding):
+    found = sink_call(analysis, finding, sql_injection._sql_sink, sql_injection.SANITIZERS)
+    if found is None:
+        return "SecureFlow could not find the query of this finding."
+    route, call = found
+    if call.func.attr != "execute" or len(call.args) != 1 or call.keywords:
+        return "The query already has more than one argument, so SecureFlow does not rewrite it."
+
+    info = analysis.files[route.file_path]
+    placeholder = placeholder_for(analysis, info)
+    if placeholder is None:
+        return ("SecureFlow could not tell which database library this file uses "
+                "(sqlite3 uses ?, most others use %s), so it does not guess.")
+
+    source = read_source(project_path, route.file_path)
+    query = call.args[0]
+    assignment = None
+    if isinstance(query, ast.Name):
+        # The query text was built on an earlier line: sql = "..." + name
+        assignment = single_assignment(route.handler, query.id, call)
+        if assignment is None:
+            return "The query text is built in more than one place, so SecureFlow does not rewrite it."
+        query = assignment.value
+
+    parts = query_parts(query)
+    if parts is None:
+        return ("The query text is built in a way SecureFlow does not rewrite "
+                "(it rewrites +, f-strings, % and .format() only).")
+    built = parameterise(parts, placeholder)
+    if isinstance(built, str):
+        return built  # the reason it cannot be rewritten
+    sql_text, values = built
+    if assignment is not None and changed_between(route.handler, values, assignment, call):
+        return "A value used in the query changes before the query runs, so SecureFlow does not rewrite it."
+
+    value_texts = [ast.get_source_segment(source, value) for value in values]
+    params = "(" + ", ".join(value_texts) + ("," if len(value_texts) == 1 else "") + ")"
+    function = ast.get_source_segment(source, call.func)
+    lines = source.splitlines()
+    edits = []
+    if assignment is None:
+        new_call = function + "(" + python_string(sql_text) + ", " + params + ")"
+        edits.append(replace_node(route.file_path, lines, call, new_call))
+    else:
+        edits.append(replace_node(route.file_path, lines, assignment.value, python_string(sql_text)))
+        edits.append(replace_node(route.file_path, lines, call, function + "(" + call.args[0].id + ", " + params + ")"))
+    return Fix("Pass the visitor's value separately with " + placeholder + " placeholders", edits)
+
+
+def sink_call(analysis, finding, sink_checker, sanitizers):
+    """The route and the exact call node the taint rule reported, or None.
+
+    Runs the same taint walk as the rule, so the fix rewrites exactly the call
+    the rule found (the first unsafe one in the handler).
+    """
+    for route in analysis.routes:
+        handler = route.handler
+        if (route.file_path != finding["file_path"] or route.url_path != finding["url_path"]
+                or not isinstance(handler, (ast.FunctionDef, ast.AsyncFunctionDef))
+                or not handler.lineno <= finding["line_number"] <= handler.end_lineno):
+            continue
+        calls = []
+
+        def remember(call, check_taint):
+            source = sink_checker(call, check_taint)
+            if source is not None:
+                calls.append(call)
+            return source
+
+        hit = find_tainted_sink(route, remember, sanitizers=sanitizers)
+        if hit is not None and hit[0] == finding["line_number"]:
+            return route, calls[-1]
+    return None
+
+
+def placeholder_for(analysis, info):
+    """? or %s, from the database library imported in this file, else in the
+    project (only if the whole project uses one kind)."""
+    def kinds(tree):
+        found = set()
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                names = [node.module]
+            for name in names:
+                top = name.split(".")[0]
+                if top in PLACEHOLDERS:
+                    found.add(PLACEHOLDERS[top])
+        return found
+
+    here = kinds(info.tree)
+    if not here:
+        here = set().union(*(kinds(other.tree) for other in analysis.files.values()))
+    return here.pop() if len(here) == 1 else None
+
+
+def single_assignment(handler, name, call):
+    """The one `name = ...` before `call` in the handler, if the name is assigned
+    exactly once and used only by this call. Else None."""
+    assignments = [node for node in ast.walk(handler)
+                   if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.For, ast.With))
+                   and name in assigned_names(node)]
+    uses = [node for node in ast.walk(handler)
+            if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)]
+    if (len(assignments) == 1 and isinstance(assignments[0], ast.Assign) and len(assignments[0].targets) == 1
+            and isinstance(assignments[0].targets[0], ast.Name) and len(uses) == 1
+            and assignments[0].end_lineno < call.lineno):
+        return assignments[0]
+    return None
+
+
+def assigned_names(node):
+    targets = []
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.For)):
+        targets = [node.target]
+    elif isinstance(node, ast.With):
+        targets = [item.optional_vars for item in node.items if item.optional_vars is not None]
+    return {n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name)}
+
+
+def changed_between(handler, values, assignment, call):
+    """True if a variable used in a value is assigned again between the line
+    that builds the query and the line that runs it."""
+    names = {n.id for value in values for n in ast.walk(value) if isinstance(n, ast.Name)}
+    for node in ast.walk(handler):
+        if (isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.For, ast.With))
+                and assignment.end_lineno < node.lineno < call.lineno and names & assigned_names(node)):
+            return True
+    return False
+
+
+def query_parts(node):
+    """Split a query built from text and values into a list of parts: str for
+    fixed text, an ast node for each value. None for any other shape."""
+    # "..." + value + "..."
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = query_parts(node.left), query_parts(node.right)
+        if left is None and not isinstance(node.left, ast.BinOp):
+            left = [node.left]
+        if right is None and not isinstance(node.right, ast.BinOp):
+            right = [node.right]
+        if left is None or right is None:
+            return None
+        return left + right
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    # f"... {value} ..."
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for piece in node.values:
+            if isinstance(piece, ast.Constant):
+                parts.append(piece.value)
+            elif isinstance(piece, ast.FormattedValue) and piece.conversion == -1 and piece.format_spec is None:
+                parts.append(piece.value)
+            else:
+                return None
+        return parts
+    # "... %s ..." % value   or   % (a, b)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and is_text(node.left):
+        values = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
+        pieces = node.left.value.split("%s")
+        if "%" in "".join(pieces) or len(pieces) != len(values) + 1:
+            return None  # other % codes, or a different number of values
+        return interleave(pieces, values)
+    # "... {} ...".format(value)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format"
+            and is_text(node.func.value) and not node.keywords):
+        pieces = node.func.value.value.split("{}")
+        if any(c in "".join(pieces) for c in "{}") or len(pieces) != len(node.args) + 1:
+            return None  # named or numbered fields
+        return interleave(pieces, node.args)
+    return None
+
+
+def is_text(node):
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def interleave(pieces, values):
+    parts = [pieces[0]]
+    for value, piece in zip(values, pieces[1:]):
+        parts += [value, piece]
+    return parts
+
+
+def parameterise(parts, placeholder):
+    """Turn the parts into (sql text with placeholders, list of value nodes),
+    or a string with the reason it cannot be done safely."""
+    # Join neighbouring fixed texts first: "a" + "b" is one piece of text.
+    merged = []
+    for part in parts:
+        if isinstance(part, str) and merged and isinstance(merged[-1], str):
+            merged[-1] += part
+        else:
+            merged.append(part)
+    texts = [part if isinstance(part, str) else None for part in merged]
+    values = []
+    for index, part in enumerate(merged):
+        if isinstance(part, str):
+            continue
+        before = texts[index - 1] if index > 0 and texts[index - 1] is not None else ""
+        after = texts[index + 1] if index + 1 < len(texts) and texts[index + 1] is not None else ""
+        if (index > 0 and not isinstance(merged[index - 1], str)
+                or index + 1 < len(merged) and not isinstance(merged[index + 1], str)):
+            return "Two values are joined directly together in the query, so SecureFlow does not rewrite it."
+        # '...' around the value were the quotes of an SQL string: the
+        # placeholder replaces them, so they go.
+        if before.endswith("'") and after.startswith("'"):
+            before, after = before[:-1], after[1:]
+        elif before.endswith("'") or after.startswith("'"):
+            return ("The value is only part of a quoted SQL text (for example a LIKE pattern), "
+                    "so SecureFlow does not rewrite it.")
+        # An odd number of quotes so far means we are inside an SQL string.
+        if ("".join(texts[:max(index - 1, 0)]) + before).count("'") % 2 == 1:
+            return "The value sits inside a quoted SQL text, so SecureFlow does not rewrite it."
+        if not in_value_position(before):
+            return "The value may be a table or column name, which a placeholder cannot replace."
+        if index > 0:
+            texts[index - 1] = before
+        if index + 1 < len(texts):
+            texts[index + 1] = after
+        texts[index] = placeholder
+        values.append(part)
+    sql_text = "".join(texts)
+    original_text = "".join(part for part in merged if isinstance(part, str))
+    if placeholder in original_text or (placeholder == "%s" and "%" in original_text):
+        return "The query text already contains " + placeholder + ", so SecureFlow does not rewrite it."
+    return sql_text, values
+
+
+def in_value_position(before):
+    text = before.rstrip()
+    if text.endswith(VALUE_POSITION_ENDINGS):
+        return True
+    words = text.lower().split()
+    return bool(words) and words[-1] in VALUE_POSITION_WORDS
+
+
+def python_string(text):
+    """The SQL text as a Python string literal, in double quotes."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def read_source(project_path, file_path):
+    with open(os.path.join(project_path, file_path), encoding="utf-8") as handle:
+        return handle.read()
+
+
+def replace_node(file_path, lines, node, new_text):
+    """An edit that replaces the code of `node` with `new_text`, keeping what is
+    before and after it on its first and last line. A node written over several
+    lines becomes one line.
+
+    ast gives columns as UTF-8 byte offsets, so the lines are cut as bytes.
+    """
+    first = lines[node.lineno - 1].encode("utf-8")
+    last = lines[node.end_lineno - 1].encode("utf-8")
+    new_line = (first[:node.col_offset].decode("utf-8") + new_text
+                + last[node.end_col_offset:].decode("utf-8"))
+    return edit(file_path, node.lineno, node.end_lineno - node.lineno + 1, [new_line])
+
+
 FIX_BUILDERS = {
     "missing_login": fix_missing_login,
+    "sql_injection": fix_sql_injection,
 }
