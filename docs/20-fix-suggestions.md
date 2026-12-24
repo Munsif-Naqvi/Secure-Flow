@@ -1,6 +1,6 @@
 # Fix suggestions (SRS 4.9, FYP-1 part)
 
-Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`), step 6 (`template_injection`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
+Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`), step 6 (`template_injection`), step 7 (`hardcoded_secret`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
 
 ## The idea in one paragraph
 Every fix comes from a fixed rule for its problem type. Nothing is sent online and no AI writes code. A fix **copies what the project already does**: the missing-login fix adds the login decorator the project already uses on its other routes, instead of inventing one. When there is nothing safe to copy, SecureFlow says "No automatic fix for this one" and gives plain advice (FIX-8). Correct over clever: no fix is better than a wrong one.
@@ -102,10 +102,21 @@ Side effect to know: Flask escapes HTML in variables of `render_template_string`
 
 Tests: fixtures `ssti_app` (2 of 4 flagged templates fixed; `Template` and `from_string` refused) and `fix_ssti_app` (a request read named `value`, an existing keyword kept, a variable with a repeated value, a value inside `{{ }}` refused), plus corpus `app_02_admin_cms` `/greet`.
 
+### hardcoded_secret
+The fix reads the value from the environment instead: `app.secret_key = "my-real-key-123"` becomes `app.secret_key = os.environ["SECRET_KEY"]`, and `import os` is added if the file lacks it.
+
+1. **Find the value** on the finding's line with the rule's own tests (`secrets.target_names`, `secrets.reason`), so the fix changes exactly the string the rule reported. All forms of the rule are covered: a name, `app.secret_key`, `app.config["X"]`, an annotated name, and keywords of `app.config.update(...)` / `from_mapping(...)`.
+2. **Name the variable** after the setting, in capitals with underscores: `secret_key` gives `SECRET_KEY`, `dbPassword` gives `DB_PASSWORD`. An AWS-looking key keeps its variable's name (`service_id` gives `SERVICE_ID`).
+3. **Write:** only the string is replaced (`replace_node`); the left-hand side stays.
+4. **No fix** for `os.environ["X"] = "..."`: the code sets the variable itself, so the advice is to delete the line and set it outside the code.
+
+`os.environ["X"]` (not `.get`) on purpose: if the variable is missing, the app stops at start with a clear `KeyError` instead of running with no secret. The preview title says the app will need the variable. The advice also says the old value stays in git history and must be replaced. The suggestion never contains the secret (tested).
+
+Tests: all 7 flagged secrets in `secrets_app`, the one in each of the 5 corpus apps (3 of them get `import os` added), and the `os.environ` refusal.
+
 ## The other types (agreed list, not built yet)
 | Type | Fix |
 |---|---|
-| `hardcoded_secret` | The string becomes `os.environ["SECRET_KEY"]` (name from the variable), plus a warning to change the old secret |
 | `env_file_not_ignored` | Add `.env` to `.gitignore` (made if missing), plus `git rm --cached` advice |
 | `missing_role_check` | Only when the project already has a role decorator or role check to copy; otherwise advice |
 | `missing_ownership_check` | Advice and a snippet to copy only |

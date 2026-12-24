@@ -8,6 +8,7 @@ other finding stays.
 import ast
 import json
 import shutil
+from collections import Counter
 import subprocess
 import sys
 from pathlib import Path
@@ -54,14 +55,16 @@ def check_fix_removes_only_that_finding(folder, finding):
     route has a login check, the ownership rule checks it too (app_04_blog
     /post/delete). Such a new finding is allowed, but only on the same route.
     """
-    before = main.analyse(str(folder)).findings
+    before = Counter(map(key, main.analyse(str(folder)).findings))
     suggestion = main_suggest(folder, finding["file_path"], finding["line_number"], finding["problem_type"])
     assert suggestion["status"] == "fix_available", suggestion["reason"]
     apply_fix(folder, suggestion)
-    after = set(map(key, main.analyse(str(folder)).findings))
-    assert key(finding) not in after
-    assert set(map(key, before)) - {key(finding)} <= after
-    for new in after - set(map(key, before)):
+    after = Counter(map(key, main.analyse(str(folder)).findings))
+    # Counted, because findings with no route (secrets) can share a key.
+    expected = before - Counter([key(finding)])
+    assert after[key(finding)] == expected[key(finding)]
+    assert not expected - after, "another finding disappeared"
+    for new in (after - expected):
         assert new[1:] == key(finding)[1:], "the fix caused a new finding elsewhere: " + str(new)
     return suggestion
 
@@ -398,3 +401,62 @@ def test_the_corpus_template_injection_is_fixed(tmp_path):
     folder = tmp_path / "app_02_admin_cms"
     shutil.copytree(CORPUS / "app_02_admin_cms", folder, ignore=shutil.ignore_patterns(".secureflow"))
     check_fix_removes_only_that_finding(folder, ssti_finding(folder, "/greet"))
+
+
+# --- hardcoded_secret --------------------------------------------------------
+
+def secret_findings(folder):
+    return [f for f in main.analyse(str(folder)).findings if f["problem_type"] == "hardcoded_secret"]
+
+
+def test_every_secret_in_the_secrets_fixture_is_fixed(tmp_path):
+    findings = secret_findings(FIXTURES / "secrets_app")
+    assert len(findings) == 7
+    for number, finding in enumerate(findings):
+        folder = tmp_path / str(number)
+        shutil.copytree(FIXTURES / "secrets_app", folder)
+        check_fix_removes_only_that_finding(folder, finding)
+
+
+@pytest.mark.parametrize("line, expected", [
+    (19, 'app.secret_key = os.environ["SECRET_KEY"]'),
+    (22, 'app.config["SECRET_KEY"] = os.environ["SECRET_KEY"]'),
+    (32, 'service_id = os.environ["SERVICE_ID"]'),  # an AWS-looking key: the name comes from the variable
+    (39, 'app.config.update(JWT_SECRET_KEY=os.environ["JWT_SECRET_KEY"])'),
+])
+def test_secret_fix_names_the_environment_variable_after_the_setting(line, expected):
+    suggestion = main_suggest(FIXTURES / "secrets_app", "app.py", line, "hardcoded_secret")
+    assert suggestion["edits"][-1]["insert"] == [expected]
+
+
+def test_secret_fix_never_shows_the_secret():
+    from secureflow import secrets
+    tree = ast.parse((FIXTURES / "secrets_app" / "app.py").read_text())
+    values = {line: value for _label, _name, value, line in secrets.assignments(tree)}
+    for finding in secret_findings(FIXTURES / "secrets_app"):
+        suggestion = main_suggest(FIXTURES / "secrets_app", "app.py", finding["line_number"], "hardcoded_secret")
+        whole = json.dumps(suggestion)
+        assert values[finding["line_number"]] not in whole
+
+
+@pytest.mark.parametrize("app", sorted(path.name for path in CORPUS.glob("app_*")))
+def test_every_corpus_secret_is_fixed(tmp_path, app):
+    folder = tmp_path / app
+    shutil.copytree(CORPUS / app, folder, ignore=shutil.ignore_patterns(".secureflow"))
+    (finding,) = secret_findings(folder)
+    suggestion = check_fix_removes_only_that_finding(folder, finding)
+    text = (folder / "app.py").read_text()
+    assert 'app.secret_key = os.environ["SECRET_KEY"]' in text
+    assert text.count("\nimport os\n") + text.startswith("import os\n") == 1  # added once, or already there
+    assert len(suggestion["edits"]) in (1, 2)
+
+
+def test_setting_os_environ_in_the_code_gets_advice_only(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "import os\n"
+        "os.environ['STRIPE_API_KEY'] = 'sk_live_51HxQe2abcdefghijk'\n"
+    )
+    (finding,) = secret_findings(tmp_path)
+    suggestion = main_suggest(tmp_path, "app.py", finding["line_number"], "hardcoded_secret")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert "Delete it" in suggestion["reason"]

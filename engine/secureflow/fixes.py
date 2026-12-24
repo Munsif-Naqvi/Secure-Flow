@@ -22,7 +22,7 @@ import ast
 import os
 from collections import Counter
 
-from secureflow import command_injection, path_traversal, sql_injection, template_injection
+from secureflow import command_injection, path_traversal, secrets, sql_injection, template_injection
 from secureflow.protections import protection_label
 from secureflow.taint import _call_name, find_tainted_sink
 
@@ -848,10 +848,64 @@ def inside_template_tag(text):
     return text.count("{{") > text.count("}}") or text.count("{%") > text.count("%}")
 
 
+# ---------------------------------------------------------------------------
+# hardcoded_secret: read the value from the environment
+# ---------------------------------------------------------------------------
+
+def fix_hardcoded_secret(project_path, analysis, finding):
+    info = analysis.files.get(finding["file_path"])
+    if info is None:
+        return "SecureFlow could not read this file."
+    found = secret_value_at(info.tree, finding["line_number"])
+    if found is None:
+        return "SecureFlow could not find the secret on this line."
+    target, name, value_node = found
+    if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Attribute) \
+            and target.value.attr == "environ":
+        return ("This line sets an environment variable in the code. Delete it and set " + name
+                + " outside the code instead (for example in a .env file that git ignores).")
+    variable = "_".join(secrets.name_words(name)).upper()
+    lines = read_lines(project_path, finding["file_path"])
+    edits = []
+    if not imports_module(info.tree, "os"):
+        edits.append(edit(finding["file_path"], import_insert_line(info.tree), 0, ["import os"]))
+    edits.append(replace_node(finding["file_path"], lines, value_node, 'os.environ["' + variable + '"]'))
+    return Fix("Read " + variable + " from the environment (the app will then need " + variable
+               + " to be set before it starts)", edits)
+
+
+def secret_value_at(tree, line_number):
+    """(target, name, value node) of the secret the rule flags on this line, or None.
+
+    Uses the rule's own tests (secrets.target_names and secrets.reason), so
+    the fix changes exactly the value the rule reported.
+    """
+    for node in ast.walk(tree):
+        pairs = []
+        if isinstance(node, ast.Assign):
+            pairs = [(target, node.value) for target in node.targets]
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            pairs = [(node.target, node.value)]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in secrets.CONFIG_METHODS:
+            for keyword in node.keywords:
+                text = secrets.string_value(keyword.value)
+                if keyword.arg and text is not None and keyword.value.lineno == line_number \
+                        and secrets.reason(keyword.arg, text):
+                    return None, keyword.arg, keyword.value
+        for target, value in pairs:
+            text = secrets.string_value(value)
+            names = secrets.target_names(target)
+            if text is not None and names and node.lineno == line_number and secrets.reason(names[1], text):
+                return target, names[1], value
+    return None
+
+
 FIX_BUILDERS = {
     "missing_login": fix_missing_login,
     "sql_injection": fix_sql_injection,
     "command_injection": fix_command_injection,
     "path_traversal": fix_path_traversal,
     "template_injection": fix_template_injection,
+    "hardcoded_secret": fix_hardcoded_secret,
 }
