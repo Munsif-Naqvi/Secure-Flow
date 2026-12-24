@@ -74,13 +74,25 @@ export async function suggestFix(
 	}
 
 	// One side-by-side preview per file: the file now on the left, after the fix on the right.
+	// A fix may create a file (.gitignore): then the left side is an empty page.
 	const opened: vscode.Uri[] = [];
 	for (const [filePath, edits] of byFile) {
-		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(scan.projectPath, filePath)));
-		const previewUri = previews.add(filePath, applyEdits(document.getText(), edits));
+		const fullPath = path.join(scan.projectPath, filePath);
+		let left: vscode.Uri;
+		let now = '';
+		if (fs.existsSync(fullPath)) {
+			const document = await vscode.workspace.openTextDocument(vscode.Uri.file(fullPath));
+			left = document.uri;
+			now = document.getText();
+		} else {
+			left = previews.add(filePath, '');
+			opened.push(left);
+		}
+		const previewUri = previews.add(filePath, applyEdits(now, edits));
 		opened.push(previewUri);
-		await vscode.commands.executeCommand('vscode.diff', document.uri, previewUri,
-			`Fix preview: ${filePath} (left: now, right: after the fix)`, { preview: false });
+		const note = now === '' && !fs.existsSync(fullPath) ? 'new file' : 'left: now, right: after the fix';
+		await vscode.commands.executeCommand('vscode.diff', left, previewUri,
+			`Fix preview: ${filePath} (${note})`, { preview: false });
 	}
 
 	const choice = await vscode.window.showInformationMessage(
@@ -155,10 +167,17 @@ async function applyFix(scan: LastScan, byFile: Map<string, FixEdit[]>): Promise
 		}
 	}
 	const workspaceEdit = new vscode.WorkspaceEdit();
-	const documents: vscode.TextDocument[] = [];
+	const uris: vscode.Uri[] = [];
 	for (const [filePath, edits] of byFile) {
-		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(scan.projectPath, filePath)));
-		documents.push(document);
+		const uri = vscode.Uri.file(path.join(scan.projectPath, filePath));
+		uris.push(uri);
+		if (!fs.existsSync(uri.fsPath)) {
+			// The fix makes a new file (for example .gitignore): create it and fill it in the same step.
+			workspaceEdit.createFile(uri, { ignoreIfExists: true });
+			workspaceEdit.insert(uri, new vscode.Position(0, 0), applyEdits('', edits));
+			continue;
+		}
+		const document = await vscode.workspace.openTextDocument(uri);
 		const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
 		for (const edit of edits) {
 			workspaceEdit.replace(document.uri, editRange(document, edit), editText(document, edit, eol));
@@ -168,8 +187,8 @@ async function applyFix(scan: LastScan, byFile: Map<string, FixEdit[]>): Promise
 		vscode.window.showErrorMessage('SecureFlow could not change the file. Nothing was changed.');
 		return false;
 	}
-	for (const document of documents) {
-		await document.save();
+	for (const uri of uris) {
+		await (await vscode.workspace.openTextDocument(uri)).save();
 	}
 	return true;
 }

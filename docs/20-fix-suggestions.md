@@ -1,6 +1,6 @@
 # Fix suggestions (SRS 4.9, FYP-1 part)
 
-Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`), step 6 (`template_injection`), step 7 (`hardcoded_secret`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
+Status: in progress. Built: step 1 (engine, `missing_login`), step 2 (extension preview and Apply), step 3 (`sql_injection`), step 4 (`command_injection`), step 5 (`path_traversal`), step 6 (`template_injection`), step 7 (`hardcoded_secret`), step 8 (`env_file_not_ignored`). The list of supported types below (TBD-8) was chosen by Munsif on 23 December 2026: seven types get an Apply button; `missing_role_check` gets one only when the project has a role check to copy; `missing_ownership_check` gets advice only.
 
 ## The idea in one paragraph
 Every fix comes from a fixed rule for its problem type. Nothing is sent online and no AI writes code. A fix **copies what the project already does**: the missing-login fix adds the login decorator the project already uses on its other routes, instead of inventing one. When there is nothing safe to copy, SecureFlow says "No automatic fix for this one" and gives plain advice (FIX-8). Correct over clever: no fix is better than a wrong one.
@@ -114,9 +114,20 @@ The fix reads the value from the environment instead: `app.secret_key = "my-real
 
 Tests: all 7 flagged secrets in `secrets_app`, the one in each of the 5 corpus apps (3 of them get `import os` added), and the `os.environ` refusal.
 
+### env_file_not_ignored
+The fix adds the file to the project's main `.gitignore`, as its last line, and creates `.gitignore` when there is none. The line is the file's path: `.env` for a file in the project folder (git then ignores `.env` in every folder), `config/.env` for one in a sub-folder (a path with a slash is matched from the project folder).
+
+1. **The edit is not in the finding's file.** The finding points at `.env` line 1; the edit is in `.gitignore`. The extension creates the file when it is missing (the left side of the preview is then an empty page).
+2. **Last line wins.** Git reads `.gitignore` top to bottom and the last matching line decides, so a new last line beats an earlier `!.env`.
+3. **Checked with the rule's own reader** (`env_file.parse_gitignore`, `read_gitignores`, `ignore_status`): the fix works out the new `.gitignore`, adds the `.gitignore` files of sub-folders, and asks whether git would now ignore the file.
+4. **No fix when** a `.gitignore` in a sub-folder takes the file back with `!`: it is read after the main one, so the new line would not help. The advice says which line to remove.
+
+The advice also says: if the file was already committed, `git rm --cached .env`, commit, and change every secret in it. SecureFlow does not read git's history, so it cannot tell.
+
+Tests: fixtures `env_missing` (`.gitignore` created) and `env_negated` (new last line beats `!.env`), a file in a sub-folder with a `.gitignore` that has no final newline, the nested `!` refusal, and corpus `app_01_ecommerce`.
+
 ## The other types (agreed list, not built yet)
 | Type | Fix |
 |---|---|
-| `env_file_not_ignored` | Add `.env` to `.gitignore` (made if missing), plus `git rm --cached` advice |
 | `missing_role_check` | Only when the project already has a role decorator or role check to copy; otherwise advice |
 | `missing_ownership_check` | Advice and a snippet to copy only |

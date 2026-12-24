@@ -42,8 +42,10 @@ def apply_fix(folder, suggestion):
         by_file.setdefault(change["file_path"], []).append(change)
     for file_path, edits in by_file.items():
         path = Path(folder) / file_path
-        new_text = apply_edits(path.read_text(encoding="utf-8"), edits)
-        ast.parse(new_text)  # the fixed file must still be valid Python
+        old_text = path.read_text(encoding="utf-8") if path.exists() else ""  # a fix may create .gitignore
+        new_text = apply_edits(old_text, edits)
+        if file_path.endswith(".py"):
+            ast.parse(new_text)  # the fixed file must still be valid Python
         path.write_text(new_text, encoding="utf-8")
 
 
@@ -460,3 +462,50 @@ def test_setting_os_environ_in_the_code_gets_advice_only(tmp_path):
     suggestion = main_suggest(tmp_path, "app.py", finding["line_number"], "hardcoded_secret")
     assert suggestion["status"] == "no_automatic_fix"
     assert "Delete it" in suggestion["reason"]
+
+
+# --- env_file_not_ignored ----------------------------------------------------
+
+def env_finding(folder):
+    (finding,) = [f for f in main.analyse(str(folder)).findings if f["problem_type"] == "env_file_not_ignored"]
+    return finding
+
+
+def test_env_fix_creates_a_gitignore_when_there_is_none(tmp_path):
+    folder = copy_fixture(tmp_path, "env_missing")
+    suggestion = check_fix_removes_only_that_finding(folder, env_finding(folder))
+    assert suggestion["title"] == "Create .gitignore with .env in it"
+    assert (folder / ".gitignore").read_text() == ".env\n"
+
+
+def test_env_fix_adds_a_last_line_that_beats_an_earlier_exclamation_line(tmp_path):
+    folder = copy_fixture(tmp_path, "env_negated")
+    suggestion = check_fix_removes_only_that_finding(folder, env_finding(folder))
+    assert suggestion["title"] == "Add .env to .gitignore"
+    assert (folder / ".gitignore").read_text().endswith(".env*\n!.env\n.env\n")
+
+
+def test_env_fix_for_a_file_in_a_sub_folder(tmp_path):
+    (tmp_path / "app.py").write_text("x = 1\n")
+    (tmp_path / ".gitignore").write_text("__pycache__/")  # no newline at the end
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / ".env").write_text("DEBUG=1\n")
+    check_fix_removes_only_that_finding(tmp_path, env_finding(tmp_path))
+    assert (tmp_path / ".gitignore").read_text() == "__pycache__/\nconfig/.env"
+
+
+def test_env_fix_refuses_when_a_nested_gitignore_takes_the_file_back(tmp_path):
+    (tmp_path / "app.py").write_text("x = 1\n")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / ".env").write_text("DEBUG=1\n")
+    (tmp_path / "config" / ".gitignore").write_text("!.env\n")
+    suggestion = main_suggest(tmp_path, "config/.env", 1, "env_file_not_ignored")
+    assert suggestion["status"] == "no_automatic_fix"
+    assert "sub-folder" in suggestion["reason"]
+
+
+def test_the_corpus_env_file_is_fixed(tmp_path):
+    folder = tmp_path / "app_01_ecommerce"
+    shutil.copytree(CORPUS / "app_01_ecommerce", folder, ignore=shutil.ignore_patterns(".secureflow"))
+    check_fix_removes_only_that_finding(folder, env_finding(folder))
+    assert (folder / ".gitignore").read_text() == ".env\n"

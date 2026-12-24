@@ -22,7 +22,7 @@ import ast
 import os
 from collections import Counter
 
-from secureflow import command_injection, path_traversal, secrets, sql_injection, template_injection
+from secureflow import command_injection, env_file, path_traversal, secrets, sql_injection, template_injection
 from secureflow.protections import protection_label
 from secureflow.taint import _call_name, find_tainted_sink
 
@@ -901,6 +901,40 @@ def secret_value_at(tree, line_number):
     return None
 
 
+# ---------------------------------------------------------------------------
+# env_file_not_ignored: add the file to .gitignore
+# ---------------------------------------------------------------------------
+
+def fix_env_file(project_path, analysis, finding):
+    env_path = finding["file_path"]  # for example ".env" or "config/.env.local"
+    gitignore = os.path.join(project_path, ".gitignore")
+    old_text = ""
+    if os.path.isfile(gitignore):
+        with open(gitignore, encoding="utf-8", errors="replace") as handle:
+            old_text = handle.read()
+    # A path with a slash is matched from the project folder; a bare name in
+    # any folder. Both are what a developer would write by hand.
+    new_line = env_path
+
+    # Check with the rule's own .gitignore reader that git would now ignore
+    # the file. A .gitignore in a sub-folder could still take it back with "!".
+    folder = env_path.rsplit("/", 1)[0] if "/" in env_path else ""
+    nested, _found = env_file.read_gitignores(project_path, folder)
+    nested = [line for line in nested if line.source != ".gitignore"]
+    root = env_file.parse_gitignore(old_text + ("\n" if old_text and not old_text.endswith("\n") else "") + new_line,
+                                    ".gitignore", "")
+    status, _put_back = env_file.ignore_status(env_path, root + nested)
+    if status != "ignored":
+        return ("A .gitignore in a sub-folder takes this file back with a \"!\" line, so adding it to the "
+                "main .gitignore would not help. Remove that \"!\" line instead.")
+
+    lines = old_text.splitlines()
+    edits = [edit(".gitignore", len(lines) + 1, 0, [new_line])]
+    title = ("Add " + env_path + " to .gitignore" if old_text or os.path.isfile(gitignore)
+             else "Create .gitignore with " + env_path + " in it")
+    return Fix(title, edits)
+
+
 FIX_BUILDERS = {
     "missing_login": fix_missing_login,
     "sql_injection": fix_sql_injection,
@@ -908,4 +942,5 @@ FIX_BUILDERS = {
     "path_traversal": fix_path_traversal,
     "template_injection": fix_template_injection,
     "hardcoded_secret": fix_hardcoded_secret,
+    "env_file_not_ignored": fix_env_file,
 }
