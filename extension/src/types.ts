@@ -67,3 +67,24 @@ export interface CompareResult {
 	still_there: Finding[]; // in both (shown with the later scan's place)
 	gone: Finding[]; // only in the earlier scan
 }
+
+// What `main.py --suggest-fix <folder> <file> <line> <type>` prints.
+// Format: docs/20-fix-suggestions.md.
+export interface FixEdit {
+	file_path: string;
+	line: number; // counted from 1, in the file as it is before any edit
+	remove: number; // how many lines to remove there
+	insert: string[]; // the lines to put in their place, without line endings
+}
+
+export interface FixSuggestion {
+	fix_format_version: string;
+	file_path: string;
+	line_number: number;
+	problem_type: string;
+	status: 'fix_available' | 'no_automatic_fix' | 'finding_not_found';
+	title: string;
+	reason: string; // why there is no fix (empty when there is one)
+	advice: string; // plain advice, always filled
+	edits: FixEdit[];
+}

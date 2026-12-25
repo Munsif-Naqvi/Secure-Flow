@@ -3,6 +3,10 @@ import * as fs from 'fs';
 import { hasMisplacedDecorator, markCommentLine, markInsertLine } from './markComment';
 import { Finding } from './types';
 
+// Same string as SUGGEST_FIX_COMMAND in fixSuggestion.ts (kept here to avoid
+// the two files importing each other).
+const SUGGEST_FIX_COMMAND = 'secureflow.suggestFix';
+
 // "Mark this route as public": writes "# secureflow: public" above a flagged
 // route, then scans again. The engine then lists the route as
 // developer_marked:comment instead of flagging it (docs/03-detection-rules.md, part 8).
@@ -21,7 +25,8 @@ export interface LastScan {
 	fileOf: (finding: Finding) => string; // absolute path of the finding's file
 }
 
-// The lightbulb on a SecureFlow underline offers "Mark this route as public".
+// The lightbulb on a SecureFlow underline offers "Suggest a fix", and
+// "Mark this route as public" on a missing-login finding.
 export class MarkPublicActions implements vscode.CodeActionProvider {
 	public static readonly kinds = [vscode.CodeActionKind.QuickFix];
 
@@ -38,7 +43,16 @@ export class MarkPublicActions implements vscode.CodeActionProvider {
 				continue;
 			}
 			const finding = findingAt(scan, document.uri.fsPath, diagnostic.range.start.line + 1);
-			if (!finding || !canMark(finding)) {
+			if (!finding) {
+				continue;
+			}
+			// Every finding can ask for a fix (fixSuggestion.ts). When no rule
+			// fits, the developer gets plain advice instead.
+			const fix = new vscode.CodeAction('SecureFlow: Suggest a fix', vscode.CodeActionKind.QuickFix);
+			fix.diagnostics = [diagnostic];
+			fix.command = { command: SUGGEST_FIX_COMMAND, title: 'Suggest a fix', arguments: [finding] };
+			actions.push(fix);
+			if (!canMark(finding)) {
 				continue;
 			}
 			const action = new vscode.CodeAction('SecureFlow: Mark this route as public', vscode.CodeActionKind.QuickFix);

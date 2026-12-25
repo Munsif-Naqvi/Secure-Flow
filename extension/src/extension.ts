@@ -5,6 +5,7 @@ import { HistoryView } from './historyView';
 import { CompareView } from './compareView';
 import { findEngine, runEngine } from './engine';
 import { LastScan, MARK_PUBLIC_COMMAND, MarkPublicActions, markPublic } from './markPublic';
+import { FixPreviewContent, PREVIEW_SCHEME, SUGGEST_FIX_COMMAND, suggestFix } from './fixSuggestion';
 import { Finding, ScanResult } from './types';
 
 let diagnostics: vscode.DiagnosticCollection;
@@ -24,6 +25,8 @@ export function activate(context: vscode.ExtensionContext) {
 
 	resultsView = new ResultsView(() => lastScan, (scanId) => historyView.markOpen(scanId));
 	const compareView = new CompareView();
+	// The right-hand side of a fix preview (fixSuggestion.ts).
+	const fixPreviews = new FixPreviewContent();
 	historyView = new HistoryView(findEngine(context), log,
 		(projectPath, scanId, result) => resultsView.showStoredScan(projectPath, scanId, result),
 		(projectPath, comparison) => compareView.show(projectPath, comparison),
@@ -41,6 +44,9 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('secureflow.showHistory', () => historyView.show()),
 		// "Mark this route as public": from the lightbulb on an underline, or the results view.
 		vscode.commands.registerCommand(MARK_PUBLIC_COMMAND, (finding: Finding) => markAndRescan(context, finding)),
+		// "Suggest a fix" (SRS 4.9): preview a rule-based fix, apply it only on "Apply fix".
+		vscode.workspace.registerTextDocumentContentProvider(PREVIEW_SCHEME, fixPreviews),
+		vscode.commands.registerCommand(SUGGEST_FIX_COMMAND, (finding: Finding) => fixAndRescan(context, finding, fixPreviews)),
 		vscode.languages.registerCodeActionsProvider(
 			{ language: 'python', scheme: 'file' },
 			new MarkPublicActions(() => lastScan),
@@ -120,6 +126,21 @@ async function markAndRescan(context: vscode.ExtensionContext, finding: Finding)
 		await scanProject(context);
 		vscode.window.showInformationMessage(
 			`Marked ${finding.url_path} as public. A wrong mark hides a real problem: delete the comment to undo it.`
+		);
+	}
+}
+
+// Shows the fix for one finding; if the developer applies it, scans again so
+// the suspect leaves the list.
+async function fixAndRescan(context: vscode.ExtensionContext, finding: Finding, previews: FixPreviewContent) {
+	if (!lastScan) {
+		vscode.window.showInformationMessage('Run SecureFlow: Scan Project first.');
+		return;
+	}
+	if (await suggestFix(findEngine(context), log, lastScan, finding, previews)) {
+		await scanProject(context);
+		vscode.window.showInformationMessage(
+			`Fix applied to ${finding.file_path}. Ctrl+Z in that file undoes it. It was checked by a new scan, not tested live.`
 		);
 	}
 }
