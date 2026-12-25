@@ -4,6 +4,7 @@ Usage:
     python engine/main.py [--save-history] <project_folder>
     python engine/main.py --history <command> <project_folder> [scan_id ...]
     python engine/main.py --suggest-fix <project_folder> <file_path> <line_number> <problem_type>
+    python engine/main.py --report html|json <project_folder> [scan_id] [--to <folder>]
 
 Prints the scan result as JSON on standard output, in the format of
 docs/04-findings.schema.json.
@@ -18,6 +19,10 @@ stored scans for the "Show Scan History" panel (secureflow/history_commands.py).
 
 With --suggest-fix the engine prints the rule-based fix for one finding
 (secureflow/fixes.py, SRS 4.9). It never writes the file itself.
+
+With --report the engine does not scan: it saves a stored scan as an HTML or
+JSON report in <project_folder>/.secureflow/reports (secureflow/report.py,
+SRS 4.10).
 
 Midterm step 4: the engine finds the Flask routes (secureflow/routes.py),
 detects each route's login protections (secureflow/protections.py) and lists
@@ -36,7 +41,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
-from secureflow import fixes, history, history_commands
+from secureflow import fixes, history, history_commands, report
 from secureflow.developer_marks import add_developer_marks
 from secureflow.ownership_check import missing_ownership_findings
 from secureflow.protections import add_protections
@@ -150,6 +155,8 @@ def main(argv):
         return history_commands.main(arguments[1:])
     if arguments[:1] == ["--suggest-fix"]:
         return suggest_fix_command(arguments[1:])
+    if arguments[:1] == ["--report"]:
+        return report.main(arguments[1:])
     save = "--save-history" in arguments
     if save:
         arguments.remove("--save-history")
