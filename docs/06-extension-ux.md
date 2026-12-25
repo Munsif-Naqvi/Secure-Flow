@@ -47,5 +47,12 @@ The extension reads the history through the engine (`main.py --history list|show
 - Each row has "Delete", which asks first. When the history opens with more than 50 scans, a notice offers to delete the oldest ones; "Keep" is remembered until VS Code restarts.
 - If the file cannot be read: "Scan history could not be opened." with "Try again", and "Start a new history" when it is damaged (the old file is renamed, never deleted).
 
+## Report export (FYP-1 final, SRS 4.10)
+Details: `docs/21-report-export.md`.
+- The Results summary card has "Export report" next to "Scan again". Before any scan the button is greyed out with the hint "Run a scan first."; a failed scan has no button. The command palette entry "SecureFlow: Export Report" is enabled only while finished results are shown.
+- It asks for the format in a quick pick ("HTML report: easy to read and share", "JSON report: for tools and scripts"), the engine writes the file to `.secureflow/reports`, and a notification says "Report saved: <path>" with "Open report" (HTML opens in the browser, JSON in the editor).
+- When a stored scan from the History is on screen, that scan is exported.
+- If the folder cannot be written: "Could not save the report. Choose another location." with "Choose location" (a folder picker).
+
 ## Out of scope for the midterm
-Cancel button, Docker messages, test setup screen, report export, hover card. (The "Mark as public" action above and "Suggest fix" / "Apply fix" (`docs/20-fix-suggestions.md`) are the only places the extension writes to the developer's files, and only when clicked.)
+Cancel button, Docker messages, test setup screen, hover card. (The "Mark as public" action above and "Suggest fix" / "Apply fix" (`docs/20-fix-suggestions.md`) are the only places the extension writes to the developer's files, and only when clicked. "Export report" writes only inside `.secureflow/reports`, or in the folder the developer picks.)
