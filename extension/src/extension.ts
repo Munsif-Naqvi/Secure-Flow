@@ -6,6 +6,7 @@ import { CompareView } from './compareView';
 import { findEngine, runEngine } from './engine';
 import { LastScan, MARK_PUBLIC_COMMAND, MarkPublicActions, markPublic } from './markPublic';
 import { FixPreviewContent, PREVIEW_SCHEME, SUGGEST_FIX_COMMAND, suggestFix } from './fixSuggestion';
+import { EXPORT_REPORT_COMMAND, exportReport } from './reportExport';
 import { Finding, ScanResult } from './types';
 
 let diagnostics: vscode.DiagnosticCollection;
@@ -46,6 +47,9 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand(MARK_PUBLIC_COMMAND, (finding: Finding) => markAndRescan(context, finding)),
 		// "Suggest a fix" (SRS 4.9): preview a rule-based fix, apply it only on "Apply fix".
 		vscode.workspace.registerTextDocumentContentProvider(PREVIEW_SCHEME, fixPreviews),
+		// "Export report" (SRS 4.10): the scan on screen as an HTML or JSON file.
+		vscode.commands.registerCommand(EXPORT_REPORT_COMMAND,
+			() => exportReport(findEngine(context), log, resultsView.scanOnScreen())),
 		vscode.commands.registerCommand(SUGGEST_FIX_COMMAND, (finding: Finding) => fixAndRescan(context, finding, fixPreviews)),
 		vscode.languages.registerCodeActionsProvider(
 			{ language: 'python', scheme: 'file' },
