@@ -1,7 +1,8 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as vscode from 'vscode';
-import { formatDate } from '../resultsView';
+import { formatDate, pageHtml } from '../resultsView';
+import { ScanResult } from '../types';
 
 suite('SecureFlow: Scan Project', () => {
 	test('underlines the unprotected routes of the tiny app', async () => {
@@ -69,5 +70,18 @@ suite('SecureFlow: Scan Project', () => {
 			await vscode.commands.executeCommand('workbench.action.files.revert');
 			await vscode.commands.executeCommand('secureflow.scanProject');
 		}
+	});
+
+	test('Export report is offered on finished results and disabled before any scan (RPT-1, RPT-7)', () => {
+		const result: ScanResult = {
+			schema_version: '1.0',
+			scan: { scan_mode: 'code_only', scan_status: 'completed', started_at: '2026-12-24T21:04:00+00:00', files_scanned: 1 },
+			routes: [], findings: [], summary: { suspects_found: 0, problems_confirmed: 0 },
+		};
+		assert.match(pageHtml({ kind: 'results', projectPath: '/p', result }), /data-action="export"/);
+		assert.match(pageHtml({ kind: 'results', projectPath: '/p', result, storedScanId: 3 }), /data-action="export"/);
+		assert.match(pageHtml({ kind: 'noScan' }), /disabled title="Run a scan first.">Export report/);
+		const failed = { ...result, scan: { ...result.scan, scan_status: 'failed' } };
+		assert.doesNotMatch(pageHtml({ kind: 'results', projectPath: '/p', result: failed }), /data-action="export"/);
 	});
 });

@@ -102,3 +102,15 @@ OWNER_DECORATOR_WORDS = ["owner"]
 # deleted without the developer saying yes. (SRS 4.12 left the number open;
 # the team chose 50.)
 OLD_SCANS_LIMIT = 50
+
+
+# --- Report export (SRS 4.10) ---------------------------------------------
+
+# Shown in every report. Kept equal to "version" in extension/package.json
+# by a test, so a report says which SecureFlow made it.
+SECUREFLOW_VERSION = "0.0.1"
+
+# A value taken from the scanned code (a path, a file name, a reason) longer
+# than this is cut in a report (RPT-5). SecureFlow's own explanations are
+# never cut.
+REPORT_VALUE_LIMIT = 200

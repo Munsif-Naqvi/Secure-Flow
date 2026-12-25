@@ -3,6 +3,7 @@ import * as path from 'path';
 import { Finding, ScanResult } from './types';
 import { LastScan, MARK_PUBLIC_COMMAND, canMark } from './markPublic';
 import { SUGGEST_FIX_COMMAND } from './fixSuggestion';
+import { EXPORT_REPORT_COMMAND, ScanOnScreen } from './reportExport';
 
 // What the side panel is showing right now.
 // A 'results' state with storedScanId shows an older scan read from the scan
@@ -29,6 +30,15 @@ export class ResultsView implements vscode.WebviewViewProvider {
 		// History list can highlight that row.
 		private readonly onStoredScanShown: (scanId: number | undefined) => void = () => {},
 	) {}
+
+	// The finished scan on screen, for "Export report" (undefined while
+	// there is nothing to export: no scan yet, scanning, or a failed scan).
+	public scanOnScreen(): ScanOnScreen | undefined {
+		if (this.state.kind !== 'results' || this.state.result.scan.scan_status !== 'completed') {
+			return undefined;
+		}
+		return { projectPath: this.state.projectPath, result: this.state.result, storedScanId: this.state.storedScanId };
+	}
 
 	public resolveWebviewView(webviewView: vscode.WebviewView) {
 		this.view = webviewView;
@@ -81,6 +91,8 @@ export class ResultsView implements vscode.WebviewViewProvider {
 	private async onMessage(message: { type: string; index?: number }) {
 		if (message.type === 'scan') {
 			await vscode.commands.executeCommand('secureflow.scanProject');
+		} else if (message.type === 'export') {
+			await vscode.commands.executeCommand(EXPORT_REPORT_COMMAND);
 		} else if (message.type === 'latest') {
 			this.showLatest();
 		} else if (message.type === 'markPublic' && this.state.kind === 'results'
@@ -104,6 +116,8 @@ export class ResultsView implements vscode.WebviewViewProvider {
 	}
 
 	private render() {
+		// RPT-7: the "Export Report" command is enabled only while a finished scan is shown.
+		void vscode.commands.executeCommand('setContext', 'secureflow.hasResults', this.scanOnScreen() !== undefined);
 		if (this.view) {
 			this.view.webview.html = pageHtml(this.state);
 		}
@@ -161,7 +175,8 @@ export function pageHtml(state: ViewState): string {
 	if (state.kind === 'noScan') {
 		body = `
 			<p class="muted">No scan yet. SecureFlow reads your Flask code and lists routes that have no login check.</p>
-			<button class="primary" data-action="scan">Scan Project</button>`;
+			<button class="primary" data-action="scan">Scan Project</button>
+			<button class="secondary" disabled title="Run a scan first.">Export report</button>`;
 	} else if (state.kind === 'scanning') {
 		body = `
 			<h2>Scanning ${escapeHtml(state.folderName)}</h2>
@@ -225,6 +240,12 @@ function resultsHtml(result: ScanResult, canMarkHere: boolean): string {
 				<div><b>${result.summary.suspects_found}</b><span>Suspects</span></div>
 				<div><b>${result.scan.files_scanned}</b><span>Files</span></div>
 			</div>
+			<!-- "Export report" saves this scan as an HTML or JSON file (SRS 4.10).
+			     It sits at the top so it is in view however long the list is. -->
+			<div class="actions">
+				<button class="primary" data-action="export" title="Save these results as an HTML or JSON report in .secureflow/reports">Export report</button>
+				<button class="secondary" data-action="scan">Scan again</button>
+			</div>
 		</div>`;
 
 	let list: string;
@@ -249,8 +270,7 @@ function resultsHtml(result: ScanResult, canMarkHere: boolean): string {
 		}
 	}
 
-	return `${summary}${list}
-		<div class="footer"><button class="primary" data-action="scan">Scan again</button></div>`;
+	return `${summary}${list}`;
 }
 
 function cardHtml(result: ScanResult, finding: Finding, index: number, canMarkHere: boolean): string {
@@ -338,6 +358,9 @@ export const STYLE = `
 	.small { font-size: 0.9em; }
 	.mark { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	.footer { margin-top: 12px; }
+	.actions { display: flex; gap: 8px; margin-top: 12px; }
+	.actions button.secondary { margin-top: 0; padding: 6px 14px; }
+	button:disabled { opacity: 0.5; cursor: default; }
 	.banner { border-color: var(--vscode-textLink-foreground); }
 	.banner button.secondary { margin-top: 2px; }
 `;
@@ -355,6 +378,10 @@ const SCRIPT = `
 	document.addEventListener('click', (event) => {
 		if (event.target.closest('[data-action="scan"]')) {
 			vscode.postMessage({ type: 'scan' });
+			return;
+		}
+		if (event.target.closest('[data-action="export"]')) {
+			vscode.postMessage({ type: 'export' });
 			return;
 		}
 		if (event.target.closest('[data-action="latest"]')) {
